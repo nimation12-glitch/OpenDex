@@ -76,7 +76,7 @@ if __name__ == "__main__":
 `;
 
 function resolveBin(candidates: string[]): string {
-  const extra = ["/opt/homebrew/bin", "/usr/local/bin", `${process.env.HOME || ""}/.local/bin`, process.cwd()];
+  const extra = [path.join(OPENDEX_DIR, "bin"), "/opt/homebrew/bin", "/usr/local/bin", `${process.env.HOME || ""}/.local/bin`, process.cwd()];
   const dirs = [...extra, ...(process.env.PATH || "").split(path.delimiter)];
   for (const d of dirs) {
     if (!d) continue;
@@ -90,6 +90,7 @@ function resolveBin(candidates: string[]): string {
 
 export class UniversalModelServer {
   private proc: ChildProcess | null = null;
+  private spawnError: string | null = null;
   private cfg: AppConfig;
   public readonly baseUrl: string;
   public readonly engineLabel: string;
@@ -126,7 +127,9 @@ export class UniversalModelServer {
     const bin = resolveBin(process.platform === "win32" ? ["llama-server.exe", "llama-server"] : ["llama-server"]);
     const args = ["-m", ggufFile, "--jinja", "--reasoning", "auto", "-np", "1", "-ngl", String(this.cfg.gpuLayers), "-t", String(this.cfg.threads), "-tb", String(this.cfg.batchThreads), "-c", String(this.cfg.contextSize), "--host", this.cfg.serverHost, "--port", String(this.cfg.serverPort)];
     if (this.cfg.gpuLayers === 0 && process.platform !== "darwin") args.push("--device", "none");
+    this.spawnError = null;
     this.proc = spawn(bin, args, { stdio: "ignore", windowsHide: true });
+    this.proc.on("error", (err: any) => { this.spawnError = err?.code === "ENOENT" ? "llama-server not installed. Run: opendex setup" : String(err?.message || err); });
     await this.waitForHealth(onStage, `Loading ${this.cfg.modelDisplayName} (.gguf)...`);
   }
 
@@ -149,6 +152,7 @@ export class UniversalModelServer {
   private async waitForHealth(onStage: (s: string) => void, loadMsg: string): Promise<void> {
     for (let i = 0; i < 240; i++) {
       if (await this.isHealthy()) return;
+      if (this.spawnError) throw new Error(this.spawnError);
       if (this.proc && this.proc.exitCode !== null) throw new Error(`Server exited (${this.proc.exitCode}). Check runtime dependencies.`);
       if (i === 4) onStage(loadMsg);
       await Bun.sleep(500);
