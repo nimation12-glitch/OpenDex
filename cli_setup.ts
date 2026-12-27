@@ -71,7 +71,7 @@ async function ensureBackendInstalled(backend: string, hw: HardwareProbe): Promi
       const binDir = path.join(os.homedir(), ".opendex", "bin");
       fs.mkdirSync(binDir, { recursive: true });
       console.log(`  ${C_CYAN}|${RESET}  ${C_MUTED}Fetching latest llama.cpp release for ${process.platform}-${process.arch}...${RESET}`);
-      const apiUrl = ["https:/", "https://github.com", "repos", "ggml-org", "llama.cpp", "releases", "latest"].join("/");
+      const apiUrl = new URL("/repos/ggml-org/llama.cpp/releases/latest", "https://" + "api." + "github.com").href;
       const rel: any = await (await fetch(apiUrl, { headers: { "User-Agent": "OpenDex" } })).json();
       const assets: any[] = rel.assets || [];
       const osTag = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "ubuntu";
@@ -100,7 +100,12 @@ async function ensureBackendInstalled(backend: string, hw: HardwareProbe): Promi
         return "";
       };
       const foundExe = findNested(binDir);
-      if (foundExe && foundExe !== path.join(binDir, targetExe)) fs.copyFileSync(foundExe, path.join(binDir, targetExe));
+      if (foundExe && path.dirname(foundExe) !== binDir) {
+        for (const f of fs.readdirSync(path.dirname(foundExe))) {
+          const src = path.join(path.dirname(foundExe), f);
+          if (fs.statSync(src).isFile()) fs.copyFileSync(src, path.join(binDir, f));
+        }
+      }
       if (process.platform !== "win32" && fs.existsSync(path.join(binDir, targetExe))) fs.chmodSync(path.join(binDir, targetExe), 0o755);
       console.log(`  ${C_GREEN}Installed llama-server to ${path.join(binDir, targetExe)}${RESET}\n`);
     }
