@@ -1,4 +1,4 @@
-﻿import React, { useState } from "react";
+import React, { useState } from "react";
 import { useKeyboard } from "@opentui/react";
 import { SavedSession } from "./session_manager";
 

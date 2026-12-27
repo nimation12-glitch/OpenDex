@@ -1,4 +1,4 @@
-﻿import os from "os";
+import os from "os";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
 import { JeffreyConfig, PermissionMode } from "./config";

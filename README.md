@@ -1,4 +1,4 @@
-﻿# OpenDex
+# OpenDex
 
 **A fast, local-first terminal AI coding agent.**
 

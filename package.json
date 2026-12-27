@@ -1,4 +1,4 @@
-﻿{
+{
     "name":  "opendex",
     "version":  "1.0.0",
     "description":  "Open-source local AI terminal agent built with OpenTUI and llama.cpp",

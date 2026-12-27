@@ -1,4 +1,4 @@
-﻿import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { OPENDEX_DIR, type AppConfig } from "./config";

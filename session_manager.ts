@@ -1,4 +1,4 @@
-﻿import { SESSIONS_DIR } from "./config";
+import { SESSIONS_DIR } from "./config";
 import fs from "fs";
 import path from "path";
 
