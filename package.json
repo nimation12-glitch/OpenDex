@@ -1,0 +1,23 @@
+﻿{
+    "name":  "opendex",
+    "version":  "1.0.0",
+    "description":  "Open-source local AI terminal agent built with OpenTUI and llama.cpp",
+    "type":  "module",
+    "dependencies":  {
+                         "@opentui/core":  "latest",
+                         "@opentui/react":  "latest",
+                         "react":  "^19.2.0"
+                     },
+    "devDependencies":  {
+                            "@types/bun":  "latest",
+                            "@types/react":  "^19.2.0"
+                        },
+    "bin":  {
+                "opendex":  "./index.tsx"
+            },
+    "scripts":  {
+                    "model":  "bun run index.tsx model",
+                    "setup":  "bun run index.tsx setup",
+                    "start":  "bun run index.tsx"
+                }
+}

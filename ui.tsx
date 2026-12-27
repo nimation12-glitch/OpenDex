@@ -1,0 +1,712 @@
+﻿import os from "os";
+import React, { useEffect, useRef, useState } from "react";
+import { useKeyboard, useRenderer } from "@opentui/react";
+import { JeffreyConfig, PermissionMode } from "./config";
+import { UniversalModelServer } from "./server";
+import { TOOLS_SCHEMA, AgentToolRuntime, safeParseArgs } from "./tools";
+import { SessionManager, SavedSession } from "./session_manager";
+import { CommandPaletteModal } from "./command_palette";
+import { SessionSwitcherModal } from "./session_modal";
+
+interface Props { cfg: JeffreyConfig; server: UniversalModelServer; onOpenSetup: () => void; }
+type ToolItem = { id: string; category: "cmd" | "read" | "search" | "other"; label: string; detail: string; durationSec: number; };
+type FeedEntry =
+  | { id: string; kind: "user"; text: string; time: string; tokens: number }
+  | { id: string; kind: "queued"; text: string; sender: string }
+  | { id: string; kind: "thought"; text: string; statusLabel: string; durationSec: number; collapsed: boolean; streaming: boolean }
+  | { id: string; kind: "action_group"; items: ToolItem[]; expanded: boolean }
+
+  | { id: string; kind: "patch_card"; filePath: string; lines: { num: string; sign: " " | "-" | "+"; text: string }[]; expanded: boolean }
+  | { id: string; kind: "cmd_card"; command: string; output: string; expanded: boolean }
+  | { id: string; kind: "prose"; text: string; tokens: number; promptTokens: number; durationSec: number; tps: number; time: string; streaming: boolean };
+
+const PERM_OPTIONS: { value: PermissionMode; label: string; desc: string; color: string }[] = [
+  { value: "semi", label: "Semi-Auto", desc: "Auto-runs read/web tools; asks before writes or shell", color: "#38bdf8" },
+  { value: "ask", label: "Always Ask", desc: "Prompts before every tool or shell action", color: "#facc15" },
+  { value: "full", label: "Full Access", desc: "Autonomous execution inside sandbox + web", color: "#f87171" }
+];
+const nowTime = () => new Date().toTimeString().slice(0, 8);
+function formatGroupedSummary(items: ToolItem[]): string {
+  const reads = items.filter((i) => i.category === "read").length;
+  const searches = items.filter((i) => i.category === "search").length;
+  const cmds = items.filter((i) => i.category === "cmd").length;
+  const parts: string[] = [];
+  if (reads > 0) parts.push(`→ Explored: ${reads} ${reads === 1 ? "read" : "reads"}`);
+  if (searches > 0) parts.push(`→ Searched: ${searches} ${searches === 1 ? "query" : "queries"}`);
+  if (cmds > 0) parts.push(`→ Ran: ${cmds} ${cmds === 1 ? "command" : "commands"}`);
+  for (const o of items.filter((i) => i.category === "other")) parts.push(`→ ${o.label}`);
+  return parts.join("   ");
+}
+
+function InlineRichText({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) {
+  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g);
+  return (
+    <text fg={fg}>
+      {tokens.map((tok, i) => {
+        if (tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2) return <span key={i} bg="#27272a" fg="#38bdf8">{" "}{tok.slice(1, -1)}{" "}</span>;
+        if (tok.startsWith("**") && tok.endsWith("**") && tok.length >= 4) return <span key={i} fg="#ffffff"><b>{tok.slice(2, -2)}</b></span>;
+        if (tok.startsWith("*") && tok.endsWith("*") && tok.length >= 2) return <span key={i} fg="#d4d4d8"><i>{tok.slice(1, -1)}</i></span>;
+        return <span key={i}>{tok}</span>;
+      })}
+    </text>
+  );
+}
+
+function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) {
+  const blocks = text.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
+  return (
+    <box flexDirection="column">
+      {blocks.map((block, bIdx) => {
+        if (!block) return null;
+        if (block.startsWith("```")) {
+          const lines = block.replace(/^```[^\n]*\n?/, "").replace(/```\s*\$/, "").split("\n");
+          const langMatch = block.match(/^```([a-zA-Z0-9_-]+)/);
+          const lang = langMatch ? langMatch[1] : "text";
+          return (
+            <box key={bIdx} marginTop={1} marginBottom={1} backgroundColor="#16161a" border borderStyle="rounded" borderColor="#27272a" paddingLeft={1} paddingRight={1} flexDirection="column">
+              <text fg="#71717a">{lang}</text>
+              {lines.map((cLine, cIdx) => <text key={cIdx} fg="#a5f3fc">{cLine || " "}</text>)}
+            </box>
+          );
+        }
+        return (
+          <box key={bIdx} flexDirection="column">
+            {block.split("\n").map((line, lIdx) => {
+              const trimmed = line.trim();
+              if (!trimmed) return <box key={lIdx} height={1} />;
+              if (trimmed.startsWith("### ")) return <text key={lIdx} fg="#38bdf8" marginTop={1}><b>{trimmed.slice(4)}</b></text>;
+              if (trimmed.startsWith("## ")) return <text key={lIdx} fg="#38bdf8" marginTop={1}><b>{trimmed.slice(3)}</b></text>;
+              if (trimmed.startsWith("# ")) return <text key={lIdx} fg="#ffffff" marginTop={1}><b>{trimmed.slice(2)}</b></text>;
+              if (trimmed.startsWith("> ")) return <box key={lIdx} border={["left"]} borderStyle="single" borderColor="#52525b" paddingLeft={1}><InlineRichText text={trimmed.slice(2)} fg="#a1a1aa" /></box>;
+              const m = line.match(/^(\s*)([-*•]|\d+\.)\s+(.*)$/);
+              if (m) return <box key={lIdx} paddingLeft={1 + Math.floor((m[1]?.length || 0) / 2)} flexDirection="row"><text fg="#d97757">{m[2].endsWith(".") ? m[2] : "•"} </text><InlineRichText text={m[3]} fg={fg} /></box>;
+              return <InlineRichText key={lIdx} text={line} fg={fg} />;
+            })}
+          </box>
+        );
+      })}
+    </box>
+  );
+}
+
+export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
+  const renderer = useRenderer();
+  const [perm, setPerm] = useState<PermissionMode>(cfg.defaultPermission);
+  const [permOpen, setPermOpen] = useState(false);
+  const [thinking, setThinking] = useState(Boolean(cfg.enableThinkingByDefault));
+  const [sandboxOn, setSandboxOn] = useState(Boolean(cfg.sandboxEnabled));
+  const [sandboxPath, setSandboxPath] = useState(cfg.sandboxDir || process.cwd());
+  const [busy, setBusy] = useState(false);
+  const [serverReady, setServerReady] = useState(false);
+  const [bootText, setBootText] = useState("Preparing Jeffrey...");
+  const [tick, setTick] = useState(0);
+  const [lastTps, setLastTps] = useState("ready");
+  const [ctxUsed, setCtxUsed] = useState(0);
+  const [inputKey, setInputKey] = useState(0);
+  const [feed, setFeed] = useState<FeedEntry[]>([]);
+  const [showSessions, setShowSessions] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [sessionTitle, setSessionTitle] = useState("New session");
+  const [savedSessions, setSavedSessions] = useState<SavedSession[]>([]);
+  const [slashQuery, setSlashQuery] = useState("");
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [permChoiceIdx, setPermChoiceIdx] = useState(0);
+  const [pendingApproval, setPendingApproval] = useState<{ title: string; detail: string; resolve: (ok: boolean) => void } | null>(null);
+
+  const isBusyRef = useRef(false);
+  const promptQueueRef = useRef<{ id: string; text: string; sender: string }[]>([]);
+  const submitRef = useRef<((text: string, fromQueueId?: string) => void) | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const stopRequestedRef = useRef(false);
+  const sessionIdRef = useRef(`session-${Date.now()}`);
+  const sessionTitleRef = useRef("New session");
+  const sessionMgrRef = useRef(new SessionManager());
+  const toolRuntimeRef = useRef(new AgentToolRuntime(cfg));
+  const buildSystemPrompt = (notes = "") => toolRuntimeRef.current.getSystemPrompt(notes);
+  const messagesRef = useRef<any[]>([buildSystemPrompt("")]);
+
+  const syncContextCount = () => {
+    const effectiveCtx = Math.min(cfg.contextSize, 12000);
+    const maxChars = Math.max(3000, (effectiveCtx - 700) * 3.5);
+    while (messagesRef.current.length > 3 && JSON.stringify(messagesRef.current).length > maxChars) messagesRef.current.splice(1, 1);
+    const rawLen = messagesRef.current.reduce((a, m) => a + (typeof m.content === "string" ? m.content.length : JSON.stringify(m.content || "").length), 0);
+    setCtxUsed(Math.min(effectiveCtx, Math.ceil(rawLen / 3.8)));
+  };
+
+  useEffect(() => {
+    syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    };
+    let mounted = true;
+    server.start((m: string) => { if (mounted) setBootText(m); }).then(() => { if (mounted) setServerReady(true); }).catch((e: any) => { if (mounted) setBootText(`Error: ${e?.message || e}`); });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!busy) return;
+    const id = setInterval(() => {
+      setTick((t) => t + 1);
+      setFeed((f) =>
+        f.map((item) =>
+          item.kind === "thought" && item.streaming && !item.text.trim()
+            ? { ...item, durationSec: Number((item.durationSec + 0.11).toFixed(2)) }
+            : item
+        )
+      );
+    }, 110);
+    return () => clearInterval(id);
+  }, [busy]);
+
+  const stopGeneration = () => { stopRequestedRef.current = true; try { activeAbortRef.current?.abort(); } catch {} activeAbortRef.current = null; isBusyRef.current = false; setBusy(false);
+      if (!stopRequestedRef.current && promptQueueRef.current.length > 0 && submitRef.current) {
+        const nextItem = promptQueueRef.current.shift()!;
+        setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
+      } };
+  const shutdownAll = () => { stopGeneration(); try { server.stop(); } catch {} try { renderer.destroy(); } catch {} process.exit(0); };
+  const requestApproval = (t: string, d: string) => perm === "full" ? Promise.resolve(true) : new Promise<boolean>((r) => setPendingApproval({ title: t, detail: d, resolve: r }));
+  const startNewSession = () => { sessionIdRef.current = `session-${Date.now()}`; sessionTitleRef.current = "New session"; setSessionTitle("New session"); messagesRef.current = [buildSystemPrompt("")]; syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    }; setFeed([]); };
+  const deleteSessionById = (id: string) => { sessionMgrRef.current.deleteSession(id); setSavedSessions(sessionMgrRef.current.listSessions()); if (id === sessionIdRef.current) startNewSession(); };
+  const forkSession = () => { const id = `session-${Date.now()}`, t = `${sessionTitleRef.current} (fork)`; sessionIdRef.current = id; sessionTitleRef.current = t; setSessionTitle(t); sessionMgrRef.current.saveSession(id, t, messagesRef.current, feed, toolRuntimeRef.current.sessionNotes); };
+  const undoLastTurn = () => { if (messagesRef.current.length > 1) messagesRef.current.pop(); if (messagesRef.current.length > 1 && messagesRef.current[messagesRef.current.length - 1]?.role === "user") messagesRef.current.pop(); syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    }; setFeed((f) => f.slice(0, Math.max(0, f.length - 2))); };
+
+  const applySandbox = (enabled: boolean, dir?: string) => {
+    const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
+    toolRuntimeRef.current.setSandbox(enabled, targetDir);
+    setSandboxOn(enabled);
+    if (dir) setSandboxPath(toolRuntimeRef.current.cfg.sandboxDir);
+    setFeed((f) => [
+      ...f,
+      {
+        id: `${Date.now()}-sb`,
+        kind: "action_group",
+        expanded: false,
+        items: [{
+          id: "sb1",
+          category: "other",
+          label: enabled ? `Sandbox locked to ${toolRuntimeRef.current.cfg.sandboxDir}` : "Sandbox OFF — full system access enabled (permission bits still active)",
+          detail: "",
+          durationSec: 0
+        }]
+      }
+    ]);
+  };
+  const runCompact = async () => {
+    if (isBusyRef.current) return;
+    isBusyRef.current = true; setBusy(true);
+    const ctrl = new AbortController(); activeAbortRef.current = ctrl;
+    try {
+      const { compacted, summary } = await sessionMgrRef.current.compactMessages(messagesRef.current, server.baseUrl, cfg.modelDisplayName, ctrl.signal);
+      messagesRef.current = compacted; syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    };
+      setFeed((f) => [...f, { id: `${Date.now()}-c`, kind: "action_group", expanded: true, items: [{ id: "c1", category: "other", label: "Compacted session context", detail: summary, durationSec: 0 }] }]);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") setFeed((f) => [...f, { id: `${Date.now()}-ce`, kind: "action_group", expanded: false, items: [{ id: "ce1", category: "other", label: `Compact failed: ${e?.message || e}`, detail: "", durationSec: 0 }] }]);
+    } finally { activeAbortRef.current = null; isBusyRef.current = false; setBusy(false);
+      if (!stopRequestedRef.current && promptQueueRef.current.length > 0 && submitRef.current) {
+        const nextItem = promptQueueRef.current.shift()!;
+        setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
+      } }
+  };
+
+  const SLASH_COMMANDS = [
+    { cmd: "/clear", desc: "Clear session", run: startNewSession },
+    { cmd: "/compact", desc: "Compact session", run: runCompact },
+    { cmd: "/copy", desc: "Copy last assistant message", run: () => { const last = [...messagesRef.current].reverse().find((m) => m.role === "assistant" && m.content); if (!last) return; const txt = String(last.content); const p = process.platform === "darwin" ? Bun.spawn(["pbcopy"], { stdin: "pipe" }) : process.platform === "win32" ? Bun.spawn(["clip"], { stdin: "pipe" }) : Bun.spawn(["sh", "-c", "command -v wl-copy >/dev/null && wl-copy || xclip -selection clipboard"], { stdin: "pipe" }); p.stdin.write(txt); p.stdin.end(); } },
+    { cmd: "/prompt", desc: "Show ~/.opendex/system_prompt.md path & reload", run: () => { messagesRef.current[0] = buildSystemPrompt(toolRuntimeRef.current.sessionNotes); setFeed((f) => [...f, { id: `${Date.now()}-pr`, kind: "action_group", expanded: true, items: [{ id: "pr1", category: "other", label: `Reloaded safeguards from ${cfg.opendexDir}/system_prompt.md`, detail: String(messagesRef.current[0]?.content || "").slice(0, 240), durationSec: 0 }] }]); } },
+    { cmd: "/delete-session", desc: "Delete current session", run: () => deleteSessionById(sessionIdRef.current) },
+    { cmd: "/fork", desc: "Fork session", run: forkSession },
+    { cmd: "/mode", desc: "Cycle permission mode", run: () => setPermOpen(true) },
+    { cmd: "/model", desc: "Add or switch AI model (CLI setup)", run: onOpenSetup },
+    { cmd: "/sandbox", desc: "Set sandbox dir (/sandbox <DIR> or /sandbox off)", run: () => applySandbox(!sandboxOn) },
+    { cmd: "/new", desc: "Start new session", run: startNewSession },
+    { cmd: "/sessions", desc: "Switch session", run: () => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); } },
+    { cmd: "/setup", desc: "Open settings", run: onOpenSetup },
+    { cmd: "/think", desc: "Toggle thinking mode", run: () => setThinking((v) => !v) },
+    { cmd: "/undo", desc: "Undo previous message", run: undoLastTurn },
+    { cmd: "/exit", desc: "Quit & stop server", run: shutdownAll }
+  ];
+  const filteredSlash = slashQuery.startsWith("/") ? SLASH_COMMANDS.filter((s) => s.cmd.startsWith(slashQuery.toLowerCase()) || s.desc.toLowerCase().includes(slashQuery.slice(1).toLowerCase())) : [];
+
+  useKeyboard((key) => {
+    if (pendingApproval) {
+      if (key.name === "left") { setPermChoiceIdx((i) => Math.max(0, i - 1)); return; }
+      if (key.name === "right") { setPermChoiceIdx((i) => Math.min(2, i + 1)); return; }
+      if (key.ctrl && key.name === "f") { setPerm("full"); const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); return; }
+      if (key.name === "return") {
+        const r = pendingApproval.resolve; setPendingApproval(null);
+        if (permChoiceIdx === 1) setPerm("full");
+        const allow = permChoiceIdx !== 2; setPermChoiceIdx(0); r(allow); return;
+      }
+      if (key.name === "y") { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }
+      else if (key.name === "escape" || key.name === "n") { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(false); }
+      return;
+    }
+    if (key.name === "escape") {
+      if (filteredSlash.length > 0) { setSlashQuery(""); setInputKey((k) => k + 1); return; }
+      if (showPalette) { setShowPalette(false); return; }
+      if (showSessions) { setShowSessions(false); return; }
+      if (permOpen) { setPermOpen(false); return; }
+      if (isBusyRef.current) { stopGeneration(); return; }
+    }
+    if (filteredSlash.length > 0 && key.name === "down") { setSlashIdx((i) => Math.min(filteredSlash.length - 1, i + 1)); return; }
+    if (filteredSlash.length > 0 && key.name === "up") { setSlashIdx((i) => Math.max(0, i - 1)); return; }
+    if (key.ctrl && key.name === "q") { shutdownAll(); return; }
+    if (key.ctrl && key.name === "o") { onOpenSetup(); return; }
+    if (key.ctrl && key.name === "t") { setThinking((v) => !v); return; }
+    if (key.ctrl && key.name === "k") { runCompact(); return; }
+    if (key.ctrl && key.name === "s") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions((v) => !v); return; }
+    if (key.ctrl && key.name === "p") { setShowPalette((v) => !v); return; }
+    if (key.ctrl && key.name === "n") { startNewSession(); return; }
+  });
+
+  const handleSubmit = async (raw: string, fromQueueId?: string) => {
+    const text = (raw || "").trim();
+    if (filteredSlash.length > 0 && filteredSlash[slashIdx]) { const c = filteredSlash[slashIdx]; setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); c.run(); return; }
+    setSlashQuery("");
+    if (!text) return;
+    if (isBusyRef.current && !fromQueueId) {
+      setInputKey((k) => k + 1);
+      const qId = `${Date.now()}-${Math.random()}-q`;
+      promptQueueRef.current.push({ id: qId, text, sender: cfg.userName || "user" });
+      setFeed((f) => [...f, { id: qId, kind: "queued", text, sender: cfg.userName || "user" }]);
+      return;
+    }
+    if (fromQueueId) {
+      setFeed((f) => f.filter((x) => x.id !== fromQueueId));
+    }
+    setInputKey((k) => k + 1);
+    if (text === "/exit" || text === "/quit") { shutdownAll(); return; }
+    if (text === "/model" || text === "/setup") { onOpenSetup(); return; }
+    if (text === "/sandbox" || text.startsWith("/sandbox ")) {
+      const arg = text.slice(8).trim();
+      if (!arg) applySandbox(!sandboxOn);
+      else if (arg.toLowerCase() === "off" || arg.toLowerCase() === "false") applySandbox(false);
+      else if (arg.toLowerCase() === "on" || arg.toLowerCase() === "true") applySandbox(true);
+      else applySandbox(true, arg);
+      return;
+    }
+    if (text === "/think") { setThinking((v) => !v); return; }
+    if (text === "/compact") { runCompact(); return; }
+    if (text === "/new" || text === "/clear") { startNewSession(); return; }
+    if (text === "/delete-session") { deleteSessionById(sessionIdRef.current); return; }
+    if (text === "/fork") { forkSession(); return; }
+    if (text === "/undo") { undoLastTurn(); return; }
+    if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
+
+    stopRequestedRef.current = false; isBusyRef.current = true; setBusy(true);
+    const cleanSnapshot = [...messagesRef.current];
+    if (sessionTitleRef.current === "New session") { const t = text.slice(0, 42); sessionTitleRef.current = t; setSessionTitle(t); }
+    setFeed((f) => [...f, { id: `${Date.now()}-u`, kind: "user", text, time: nowTime(), tokens: Math.max(1, Math.ceil(text.length / 4)) }]);
+    messagesRef.current.push({ role: "user", content: text }); syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    };
+
+    try {
+      let turnIndex = 0;
+      while (!stopRequestedRef.current) {
+        const startT = performance.now();
+        const promptEst = Math.floor(JSON.stringify(messagesRef.current).length / 4);
+        const thoughtId = `${Date.now()}-${Math.random()}-t`, proseId = `${Date.now()}-${Math.random()}-p`;
+        const initLabel = turnIndex === 0 ? "Analyzing prompt..." : "Thinking...";
+        setFeed((f) => [...f, { id: thoughtId, kind: "thought", text: "", statusLabel: initLabel, durationSec: 0, collapsed: false, streaming: true }]);
+        turnIndex++;
+
+        const abortCtrl = new AbortController(); activeAbortRef.current = abortCtrl;
+        const resp = await fetch(`${server.baseUrl}/v1/chat/completions`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: abortCtrl.signal,
+          body: JSON.stringify({ model: cfg.modelDisplayName, messages: messagesRef.current, tools: TOOLS_SCHEMA, stream: true, max_tokens: 2048, temperature: thinking ? 1.0 : 0.6, top_p: thinking ? 0.95 : 0.8, reasoning_format: "auto", chat_template_kwargs: { enable_thinking: thinking } })
+        });
+        if (!resp.ok || !resp.body) { const eb = await resp.text().catch(() => ""); throw new Error(`HTTP ${resp.status}${eb ? `: ${eb.slice(0, 160)}` : ""}`); }
+        const reader = resp.body.getReader(), decoder = new TextDecoder();
+        let buffer = "", rawStream = "", structuredThought = "", thoughtText = "", fullText = "", tokens = 0, proseMounted = false, thoughtStartT = startT;
+        const toolMap: Record<number, { id: string; name: string; arguments: string }> = {};
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || stopRequestedRef.current) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n"); buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data: ") || trimmed === "data: [DONE]") continue;
+            let parsed: any; try { parsed = JSON.parse(trimmed.slice(6)); } catch { continue; }
+            const delta = parsed.choices?.[0]?.delta; if (!delta) continue;
+            const rChunk = delta.reasoning_content ?? delta.reasoning ?? "";
+            if (rChunk) { if (!structuredThought) thoughtStartT = performance.now(); structuredThought += rChunk; thoughtText = structuredThought; tokens++; }
+            if (delta.content) {
+              rawStream += delta.content; tokens++;
+              const oIdx = rawStream.indexOf("<think>"), cIdx = rawStream.indexOf("</think>");
+              if (oIdx !== -1 && cIdx === -1) { thoughtText = structuredThought + rawStream.slice(oIdx + 7); fullText = rawStream.slice(0, oIdx); }
+              else if (oIdx !== -1 && cIdx !== -1) { thoughtText = structuredThought + rawStream.slice(oIdx + 7, cIdx); fullText = (rawStream.slice(0, oIdx) + rawStream.slice(cIdx + 8)).replace(/^\s+/, ""); }
+              else if (cIdx !== -1) { thoughtText = structuredThought + rawStream.slice(0, cIdx); fullText = rawStream.slice(cIdx + 8).replace(/^\s+/, ""); }
+              else { fullText = rawStream; }
+            }
+            if (delta.tool_calls) {
+              for (const tc of delta.tool_calls) {
+                tokens++; const idx = tc.index ?? 0;
+                if (!toolMap[idx]) toolMap[idx] = { id: tc.id || `call_${idx}`, name: "", arguments: "" };
+                if (tc.function?.name) toolMap[idx].name += tc.function.name;
+                if (tc.function?.arguments) toolMap[idx].arguments += tc.function.arguments;
+              }
+            }
+            const el = Number(((performance.now() - startT) / 1000).toFixed(1));
+            const thoughtEl = Number(((performance.now() - thoughtStartT) / 1000).toFixed(1));
+            const sp = Number((tokens / Math.max(0.05, el)).toFixed(1));
+            const activeToolName = Object.values(toolMap)[0]?.name;
+            const nextStatus = thoughtText.trim() ? "" : activeToolName ? `Preparing ${activeToolName}...` : initLabel;
+            setFeed((f) => f.map((item) => item.id === thoughtId && item.kind === "thought" ? { ...item, text: thoughtText, statusLabel: nextStatus, durationSec: thoughtEl } : item));
+            if (fullText.trim()) {
+              if (!proseMounted) {
+                proseMounted = true;
+                setFeed((f) => [...f.map((item) => item.id === thoughtId && item.kind === "thought" ? { ...item, collapsed: true, streaming: false } : item), { id: proseId, kind: "prose", text: fullText, tokens, promptTokens: promptEst, durationSec: el, tps: sp, time: nowTime(), streaming: true }]);
+              } else {
+                setFeed((f) => f.map((item) => item.id === proseId && item.kind === "prose" ? { ...item, text: fullText, tokens, durationSec: el, tps: sp } : item));
+              }
+            }
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        const totalSec = Number(((performance.now() - startT) / 1000).toFixed(1));
+        const finalTps = Number((tokens / Math.max(0.05, totalSec)).toFixed(1));
+        setLastTps(`${finalTps} t/s`);
+
+        setFeed((f) =>
+          f
+            .filter((item) => !(item.id === thoughtId && item.kind === "thought" && !item.text.trim()))
+            .map((item) =>
+              item.id === thoughtId && item.kind === "thought"
+                ? { ...item, collapsed: true, streaming: false, statusLabel: "" }
+                : item.id === proseId && item.kind === "prose"
+                ? { ...item, streaming: false, tokens, durationSec: totalSec, tps: finalTps, time: nowTime() }
+                : item
+            )
+        );
+
+        const toolList = Object.values(toolMap);
+        if (toolList.length > 0 && !stopRequestedRef.current) {
+          messagesRef.current.push({ role: "assistant", content: fullText || "", tool_calls: toolList.map((t) => { const p = safeParseArgs(t.arguments); return { id: t.id, type: "function", function: { name: t.name, arguments: p.err ? "{}" : JSON.stringify(p.args) } }; }) });
+          for (const tc of toolList) {
+            if (stopRequestedRef.current) break;
+            const parsed = safeParseArgs(tc.arguments);
+            let toolOutput = "";
+            if (parsed.err) {
+              toolOutput = `JSON Error: ${parsed.err}. Retry with valid JSON.`;
+            } else {
+              const isCmdTool = tc.name.includes("powershell") || tc.name.includes("python") || tc.name.includes("shell");
+              const isPatchTool = tc.name.includes("write") || tc.name.includes("edit") || tc.name.includes("patch");
+              const askPermFn = async (desc: string, isSafeRead: boolean, detail?: string) => (perm === "full" || (perm === "semi" && isSafeRead)) ? true : requestApproval(desc, detail || "");
+              const logActionFn = (label: string, detail?: string, durationSec?: number) => {
+                const cat: ToolItem["category"] = isCmdTool ? "cmd" : tc.name.includes("read") || tc.name.includes("search_files") || tc.name.includes("tree") || tc.name.includes("diary") ? "read" : tc.name.includes("web") || tc.name.includes("browse") || tc.name.includes("download") ? "search" : "other";
+                const newItem: ToolItem = { id: `${Date.now()}-${Math.random()}`, category: cat, label, detail: detail || "", durationSec: durationSec || 0 };
+                setFeed((f) => { const last = f[f.length - 1]; return last && last.kind === "action_group" ? [...f.slice(0, -1), { ...last, items: [...last.items, newItem] }] : [...f, { id: `${Date.now()}-g`, kind: "action_group", items: [newItem], expanded: false }]; });
+              };
+              let logged = false;
+              const tStart = performance.now();
+              toolOutput = await toolRuntimeRef.current.execute(tc.name, parsed.args, askPermFn, () => {}, (l, d, s) => { logged = true; if (!isCmdTool && !isPatchTool) logActionFn(l, d, s); }, () => {});
+              const rich = toolRuntimeRef.current.lastRichEvent;
+              if (rich && rich.kind === "patch" && rich.lines.length > 0) {
+                setFeed((f) => [...f, { id: `${Date.now()}-${Math.random()}-p`, kind: "patch_card", filePath: rich.path, lines: rich.lines, expanded: true }]);
+              } else if (isCmdTool) {
+                const cmdText = String(parsed.args?.command || parsed.args?.script || parsed.args?.code || tc.name).split("\n")[0];
+                setFeed((f) => [...f, { id: `${Date.now()}-${Math.random()}-c`, kind: "cmd_card", command: cmdText, output: String(toolOutput || ""), expanded: false }]);
+              } else if (!logged) {
+                logActionFn(tc.name === "read_diary" ? "Read diary.md" : `Ran ${tc.name}`, toolOutput.slice(0, 120), Number(((performance.now() - tStart) / 1000).toFixed(2)));
+              }
+            }
+            messagesRef.current.push({ role: "tool", tool_call_id: tc.id, content: String(toolOutput || "(no output)") });
+            syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    };
+          }
+        } else { if (fullText) messagesRef.current.push({ role: "assistant", content: fullText }); syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    }; break; }
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError" || stopRequestedRef.current) {
+        setFeed((f) => f.map((item) => item.streaming && item.kind === "prose" ? { ...item, streaming: false, text: (item.text || "") + "\n\n_[Stopped by user]_" } : item.streaming && item.kind === "thought" ? { ...item, streaming: false, collapsed: true } : item));
+      } else {
+        messagesRef.current = cleanSnapshot; syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    };
+        setFeed((f) => [...f.filter((x) => !(x.kind === "thought" && !x.text.trim())), { id: `${Date.now()}-err`, kind: "prose", text: `Error: ${err?.message || err}`, tokens: 0, promptTokens: 0, durationSec: 0, tps: 0, time: nowTime(), streaming: false }]);
+      }
+    } finally {
+      activeAbortRef.current = null; isBusyRef.current = false; setBusy(false);
+      if (!stopRequestedRef.current && promptQueueRef.current.length > 0 && submitRef.current) {
+        const nextItem = promptQueueRef.current.shift()!;
+        setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
+      }
+      setFeed((latest) => { sessionMgrRef.current.saveSession(sessionIdRef.current, sessionTitleRef.current, messagesRef.current, latest, toolRuntimeRef.current.sessionNotes); return latest; });
+    }
+  };
+
+  submitRef.current = handleSubmit;
+  const activePerm = PERM_OPTIONS.find((p) => p.value === perm)!;
+  const effectiveCtx = Math.min(cfg.contextSize, 12000);
+
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor="#111113">
+      <box height={1} width="100%" flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2} backgroundColor="#16161a">
+        <box flexDirection="row" alignItems="center">
+          <box backgroundColor="#27272a" paddingLeft={1} paddingRight={1} onMouseDown={() => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions((v) => !v); }}>
+            <text fg="#f4f4f5"><b>{sessionTitle}</b></text>
+          </box>
+          <box paddingLeft={1} paddingRight={1} onMouseDown={startNewSession}><text fg="#71717a"><b>+</b></text></box>
+          <text><span fg="#3f3f46"> │ </span>{serverReady ? <span fg="#4ade80">● Ready ({server.cpuName || cfg.cpuName || os.cpus()?.[0]?.model?.trim() || "CPU"})</span> : <span fg="#facc15">◌ {bootText}</span>}</text>
+        </box>
+        <text fg="#71717a">{lastTps}</text>
+      </box>
+
+      {showSessions && (
+        <SessionSwitcherModal sessions={savedSessions} activeId={sessionIdRef.current} onClose={() => setShowSessions(false)} onDelete={deleteSessionById} onNewSession={startNewSession} onSelect={(s) => { sessionIdRef.current = s.id; sessionTitleRef.current = s.title; setSessionTitle(s.title); toolRuntimeRef.current.sessionNotes = s.notes || ""; messagesRef.current = s.messages; syncContextCount();
+    toolRuntimeRef.current.onBgComplete = (task) => {
+      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+      const qId = `${Date.now()}-${Math.random()}-bg`;
+      if (isBusyRef.current) {
+        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+      } else if (submitRef.current) {
+        submitRef.current(msg);
+      }
+    }; setFeed(s.feed || []); }} />
+      )}
+      {showPalette && (
+        <CommandPaletteModal onClose={() => setShowPalette(false)} commands={[
+          { id: "sw", section: "Suggested", label: "Switch session", shortcut: "ctrl+s", action: () => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); } },
+          { id: "nw", section: "Suggested", label: "New session", shortcut: "ctrl+n", action: startNewSession },
+          { id: "md", section: "Suggested", label: "Cycle permission mode", shortcut: "click pill", action: () => setPermOpen(true) },
+          { id: "md2", section: "Suggested", label: "Add / switch AI model", shortcut: "/model", action: onOpenSetup },
+          { id: "sb2", section: "Suggested", label: sandboxOn ? "Disable sandbox (full computer access)" : "Enable workspace sandbox", shortcut: "/sandbox", action: () => applySandbox(!sandboxOn) },
+          { id: "th", section: "Session", label: `Toggle thinking (${thinking ? "on" : "off"})`, shortcut: "ctrl+t", action: () => setThinking((v) => !v) },
+          { id: "fk", section: "Session", label: "Fork session", action: forkSession },
+          { id: "cp", section: "Session", label: "Compact session", shortcut: "ctrl+k", action: runCompact },
+          { id: "un", section: "Session", label: "Undo previous message", action: undoLastTurn },
+          { id: "dl", section: "Session", label: "Delete current session", shortcut: "/delete-session", action: () => deleteSessionById(sessionIdRef.current) },
+          { id: "qt", section: "Session", label: "Quit & stop server", shortcut: "ctrl+q", action: shutdownAll }
+        ]} />
+      )}
+
+      {permOpen && (
+        <box position="absolute" bottom={7} left={2} width={64} backgroundColor="#18181b" border borderStyle="rounded" borderColor="#3f3f46" padding={1} flexDirection="column" zIndex={40}>
+          {PERM_OPTIONS.map((opt) => (
+            <box key={opt.value} paddingLeft={1} backgroundColor={opt.value === perm ? "#27272a" : "#18181b"} onMouseDown={() => { setPerm(opt.value); setPermOpen(false); }}>
+              <text><span fg={opt.color}><b>{opt.label}</b></span><span fg="#71717a"> — {opt.desc}</span></text>
+            </box>
+          ))}
+        </box>
+      )}
+
+      <scrollbox flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} stickyScroll stickyStart="bottom">
+        {feed.map((item) => {
+          if (item.kind === "queued") return (
+            <box key={item.id} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="single" borderColor="#a855f7" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+              <text fg="#e4e4e7">{item.text}</text>
+              <box marginTop={1} flexDirection="row" alignItems="center">
+                <text fg="#71717a">{item.sender}  </text>
+                <box backgroundColor="#7e22ce" paddingLeft={1} paddingRight={1}><text fg="#f3e8ff"><b>QUEUED</b></text></box>
+              </box>
+            </box>
+          );
+          if (item.kind === "user") return (
+            <box key={item.id} marginBottom={1} border={["left"]} borderStyle="single" borderColor="#3b82f6" paddingLeft={2} flexDirection="column">
+              <text fg="#f4f4f5">{item.text}</text>
+              <text fg="#71717a">{item.time} • ~{item.tokens} toks</text>
+            </box>
+          );
+          if (item.kind === "thought") {
+            const durText = item.durationSec < 1 ? `${Math.max(6, Math.round(item.durationSec * 1000))}ms` : `${item.durationSec}s`;
+            return (
+              <box key={item.id} marginBottom={1} flexDirection="column">
+                <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "thought" ? { ...x, collapsed: !x.collapsed } : x))}>
+                  {item.statusLabel && !item.text.trim()
+                    ? <text fg="#71717a">◌ {item.statusLabel} ({durText})</text>
+                    : <text fg="#d97757">Thought: {durText} <span fg="#71717a">{item.collapsed ? "▸" : "▾"}</span></text>}
+                </box>
+                {!item.collapsed && item.text.trim() && (
+                  <box marginTop={1} border={["left"]} borderStyle="single" borderColor="#3f3f46" paddingLeft={2} flexDirection="column">
+                    <MarkdownBlock text={item.text.trim()} fg="#a1a1aa" />
+                  </box>
+                )}
+              </box>
+            );
+          }
+          if (item.kind === "action_group") return (
+            <box key={item.id} marginBottom={1} flexDirection="column">
+              <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "action_group" ? { ...x, expanded: !x.expanded } : x))}>
+                <text fg="#71717a">{formatGroupedSummary(item.items)} {item.expanded ? "▾" : "▸"}</text>
+              </box>
+              {item.expanded && (
+                <box marginTop={1} border={["left"]} borderStyle="single" borderColor="#27272a" paddingLeft={2} flexDirection="column">
+                  {item.items.map((sub) => <text key={sub.id} fg="#71717a">• {sub.label} ({sub.durationSec}s){sub.detail ? `: ${sub.detail.slice(0, 120)}` : ""}</text>)}
+                </box>
+              )}
+            </box>
+          );
+          if (item.kind === "patch_card") return (
+            <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+              <box marginBottom={1} onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "patch_card" ? { ...x, expanded: !x.expanded } : x))}>
+                <text fg="#a1a1aa">← Patched <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#52525b">{item.expanded ? "▾" : "▸"}</span></text>
+              </box>
+              {item.expanded && item.lines.map((ln, idx) => (
+                <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : "#16161a"} flexDirection="row">
+                  <text fg={ln.sign === "-" ? "#f87171" : ln.sign === "+" ? "#4ade80" : "#52525b"}>{ln.num} {ln.sign} </text>
+                  <text fg={ln.sign === "-" ? "#fca5a5" : ln.sign === "+" ? "#86efac" : "#d4d4d8"}>{ln.text}</text>
+                </box>
+              ))}
+            </box>
+          );
+          if (item.kind === "cmd_card") return (
+            <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+              <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "cmd_card" ? { ...x, expanded: !x.expanded } : x))}>
+                <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#52525b">{item.expanded ? "▾" : "▸"}</span></text>
+              </box>
+              {item.expanded && item.output && (
+                <box marginTop={1} flexDirection="column">{item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)}</box>
+              )}
+            </box>
+          );
+          return (
+            <box key={item.id} marginBottom={1} flexDirection="column">
+              <MarkdownBlock text={item.text} fg="#f4f4f5" />
+              {!item.streaming && <text marginTop={1}><span fg="#3b82f6">▣</span> <span fg="#e4e4e7"><b>{activePerm.label}</b></span> <span fg="#71717a">· {cfg.modelDisplayName} · {item.durationSec}s</span></text>}
+            </box>
+          );
+        })}
+      </scrollbox>
+
+      {busy && (
+        <box height={1} flexShrink={0} marginLeft={2} marginRight={2} flexDirection="row" alignItems="center" onMouseDown={stopGeneration}>
+          <text>{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span key={i} fg={Math.abs(i - (tick % 8)) === 0 ? "#60a5fa" : Math.abs(i - (tick % 8)) === 1 ? "#3b82f6" : "#3f3f46"}>·</span>)}<span fg="#e4e4e7">  <b>esc</b></span><span fg="#71717a"> interrupt</span></text>
+        </box>
+      )}
+      {filteredSlash.length > 0 && (
+        <box position="absolute" bottom={7} left={2} right={2} backgroundColor="#16161a" border={["left"]} borderStyle="thick" borderColor="#3b82f6" paddingTop={1} paddingBottom={1} flexDirection="column" zIndex={45}>
+          {filteredSlash.map((item, idx) => (
+            <box key={item.cmd} height={1} paddingLeft={2} paddingRight={2} backgroundColor={idx === slashIdx ? "#27272a" : "#16161a"} flexDirection="row" onMouseDown={() => { setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); item.run(); }}>
+              <box width={22}><text fg="#f4f4f5"><b>{item.cmd}</b></text></box>
+              <text fg={idx === slashIdx ? "#e4e4e7" : "#71717a"}>{item.desc}</text>
+            </box>
+          ))}
+        </box>
+      )}
+      {pendingApproval && (
+        <box marginLeft={2} marginRight={2} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="thick" borderColor="#f59e0b" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+          <text fg="#f59e0b"><b>△ Permission required</b></text>
+          <text fg="#e4e4e7" marginTop={1} marginBottom={1}>$ {pendingApproval.detail || pendingApproval.title}</text>
+          <box height={1} flexDirection="row" justifyContent="space-between" alignItems="center">
+            <box flexDirection="row" alignItems="center">
+              <box backgroundColor={permChoiceIdx === 0 ? "#1e3a5f" : "#16161a"} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
+                <text fg={permChoiceIdx === 0 ? "#60a5fa" : "#e4e4e7"}><b>Allow once</b></text>
+              </box>
+              <box backgroundColor={permChoiceIdx === 1 ? "#1e3a5f" : "#16161a"} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { setPerm("full"); const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
+                <text fg={permChoiceIdx === 1 ? "#60a5fa" : "#e4e4e7"}>Always allow</text>
+              </box>
+              <box backgroundColor={permChoiceIdx === 2 ? "#3f1d1d" : "#16161a"} paddingLeft={1} paddingRight={1} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(false); }}>
+                <text fg={permChoiceIdx === 2 ? "#f87171" : "#e4e4e7"}>Reject</text>
+              </box>
+            </box>
+            <text><span fg="#e4e4e7"><b>ctrl+f</b></span><span fg="#71717a"> full</span></text>
+          </box>
+        </box>
+      )}
+
+      <box height={6} flexShrink={0} marginLeft={2} marginRight={2} marginBottom={1} flexDirection="column">
+        <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="thick" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
+          <box height={1} flexDirection="row" alignItems="center">
+            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !pendingApproval} placeholder={busy ? "Queue another prompt while Jeffrey works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
+          </box>
+          <box height={1} flexDirection="row" alignItems="center">
+            <box onMouseDown={() => setPermOpen((v) => !v)}><text fg="#3b82f6"><b>{activePerm.label}</b></text></box>
+            <text fg="#71717a"> · </text>
+            <text fg="#f4f4f5"><b>{cfg.modelDisplayName}</b></text>
+            <text fg="#71717a"> {server.engineLabel} · </text>
+            <box onMouseDown={() => setThinking((v) => !v)}><text fg={thinking ? "#f59e0b" : "#52525b"}><b>{thinking ? "thinking" : "fast"}</b></text></box>
+          </box>
+        </box>
+        <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
+          <text fg={sandboxOn ? "#38bdf8" : "#71717a"}>{sandboxOn ? `sandbox: ${sandboxPath}` : "sandbox: off (full access)"}</text>
+          <text><span fg="#71717a">{(ctxUsed / 1000).toFixed(1)}K ({Math.min(100, Math.round((ctxUsed / Math.max(1, effectiveCtx)) * 100))}%)   </span><span fg="#e4e4e7"><b>ctrl+p</b></span><span fg="#71717a"> commands</span></text>
+        </box>
+      </box>
+    </box>
+  );
+}
+
+
+
+
+
+
+
+
