@@ -128,7 +128,9 @@ export class UniversalModelServer {
     const args = ["-m", ggufFile, "--jinja", "--reasoning", "auto", "-np", "1", "-ngl", String(this.cfg.gpuLayers), "-t", String(this.cfg.threads), "-tb", String(this.cfg.batchThreads), "-c", String(this.cfg.contextSize), "--host", this.cfg.serverHost, "--port", String(this.cfg.serverPort)];
     if (this.cfg.gpuLayers === 0 && process.platform !== "darwin") args.push("--device", "none");
     this.spawnError = null;
-    this.proc = spawn(bin, args, { stdio: "ignore", windowsHide: true });
+    const libDir = path.join(OPENDEX_DIR, "bin");
+    const env = { ...process.env, LD_LIBRARY_PATH: `${libDir}:${process.env.LD_LIBRARY_PATH || ""}` };
+    this.proc = spawn(bin, args, { stdio: "ignore", windowsHide: true, env });
     this.proc.on("error", (err: any) => { this.spawnError = err?.code === "ENOENT" ? "llama-server not installed. Run: opendex setup" : String(err?.message || err); });
     await this.waitForHealth(onStage, `Loading ${this.cfg.modelDisplayName} (.gguf)...`);
   }

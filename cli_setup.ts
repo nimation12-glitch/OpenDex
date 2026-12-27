@@ -71,14 +71,14 @@ async function ensureBackendInstalled(backend: string, hw: HardwareProbe): Promi
       const binDir = path.join(os.homedir(), ".opendex", "bin");
       fs.mkdirSync(binDir, { recursive: true });
       console.log(`  ${C_CYAN}|${RESET}  ${C_MUTED}Fetching latest llama.cpp release for ${process.platform}-${process.arch}...${RESET}`);
-      const apiUrl = new URL("/repos/ggml-org/llama.cpp/releases/latest", "https://" + "api." + "github.com").href;
-      const rel: any = await (await fetch(apiUrl, { headers: { "User-Agent": "OpenDex" } })).json();
-      const assets: any[] = rel.assets || [];
-      const osTag = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "ubuntu";
-      const archTag = process.arch === "arm64" ? "arm64" : "x64";
+      const apiUrl = new URL("/repos/ggml-org/llama.cpp/releases?per_page=5", "https://" + "api." + "github.com").href;
+      const rels: any[] = await (await fetch(apiUrl, { headers: { "User-Agent": "OpenDex" } })).json();
+      const assets: any[] = Array.isArray(rels) ? rels.flatMap((r) => r.assets || []) : [];
+      const osTags = process.platform === "win32" ? ["win"] : process.platform === "darwin" ? ["macos", "osx"] : ["ubuntu", "linux"];
+      const archTags = process.arch === "arm64" ? ["arm64", "aarch64"] : ["x64", "x86_64"];
       const asset = assets.find((a) => {
         const n = String(a.name || "").toLowerCase();
-        return n.includes("bin") && n.includes(osTag) && (n.includes(archTag) || (archTag === "x64" && n.includes("x86_64"))) && (n.endsWith(".zip") || n.endsWith(".tar.gz") || n.endsWith(".tgz")) && !n.includes("cuda") && !n.includes("rocm") && !n.includes("vulkan");
+        return osTags.some((o) => n.includes(o)) && archTags.some((ar) => n.includes(ar)) && (n.endsWith(".zip") || n.endsWith(".tar.gz") || n.endsWith(".tgz")) && !n.includes("cuda") && !n.includes("rocm") && !n.includes("vulkan") && !n.includes("sycl");
       });
       if (!asset) { console.log(`  ${C_RED}x No prebuilt archive matched. Install via brew/winget or build llama.cpp.${RESET}\n`); return; }
       const archivePath = path.join(binDir, asset.name);
