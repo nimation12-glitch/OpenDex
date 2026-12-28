@@ -163,37 +163,6 @@ export class AgentToolRuntime {
     const targetRelPath = String(args?.path || args?.file_path || args?.filename || "");
     if (targetRelPath && (name.includes("write") || name.includes("edit") || name.includes("patch") || name.includes("replace"))) {
       try {
-      if (name === "background_run") {
-        const title = String(args.title || "Background task").slice(0, 60);
-        const cmd = String(args.command || "");
-        const blocked = this.checkCommandSandbox(cmd);
-        if (blocked) return blocked;
-        const ok = await askPerm(`Run background task: ${title}`, false, cmd);
-        if (!ok) return "Denied by user.";
-        const id = "bg_" + Math.random().toString(16).slice(2, 10);
-        const startMs = Date.now();
-        this.bgTasks[id] = { id, title, status: "running", output: "", startMs };
-        logAction(`Started background task ${id}`, title, dur());
-        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : [process.platform === "darwin" ? "/bin/zsh" : "/bin/bash", "-lc", cmd];
-        const proc = Bun.spawn(shellCmd, { cwd: this.cfg.sandboxEnabled ? this.cfg.sandboxDir : process.cwd(), stdout: "pipe", stderr: "pipe" });
-        (async () => {
-          const out = await new Response(proc.stdout).text().catch(() => "");
-          const err = await new Response(proc.stderr).text().catch(() => "");
-          await proc.exited;
-          const sec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
-          const durationText = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
-          this.bgTasks[id].status = "done";
-          this.bgTasks[id].output = (out + (err ? `\n[STDERR]\n${err}` : "")).trim() || "(completed with no output)";
-          if (this.onBgComplete) this.onBgComplete({ id, title, durationText });
-        })();
-        return `Started background task "${title}" with task_id="${id}". Continue working; you will be notified when it completes.`;
-      }
-      if (name === "background_output") {
-        const t = this.bgTasks[String(args.task_id || "")];
-        if (!t) return `Unknown task_id: ${args.task_id}`;
-        logAction(`Checked ${t.id} (${t.status})`, t.title, dur());
-        return t.status === "running" ? `Task ${t.id} ("${t.title}") is still running...` : t.output.slice(-6000);
-      }
         const absP = this.resolveSandboxPath(targetRelPath);
         if (fs.existsSync(absP)) beforeFileContent = fs.readFileSync(absP, "utf8");
       } catch {}
@@ -245,37 +214,6 @@ export class AgentToolRuntime {
         const entry = (args.entry || "").trim();
         fs.appendFileSync(this.diaryFile, `## [${new Date().toISOString().slice(0, 19).replace("T", " ")}] Mood: ${mood}\n${entry}\n\n`, "utf8");
         try {
-      if (name === "background_run") {
-        const title = String(args.title || "Background task").slice(0, 60);
-        const cmd = String(args.command || "");
-        const blocked = this.checkCommandSandbox(cmd);
-        if (blocked) return blocked;
-        const ok = await askPerm(`Run background task: ${title}`, false, cmd);
-        if (!ok) return "Denied by user.";
-        const id = "bg_" + Math.random().toString(16).slice(2, 10);
-        const startMs = Date.now();
-        this.bgTasks[id] = { id, title, status: "running", output: "", startMs };
-        logAction(`Started background task ${id}`, title, dur());
-        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : [process.platform === "darwin" ? "/bin/zsh" : "/bin/bash", "-lc", cmd];
-        const proc = Bun.spawn(shellCmd, { cwd: this.cfg.sandboxEnabled ? this.cfg.sandboxDir : process.cwd(), stdout: "pipe", stderr: "pipe" });
-        (async () => {
-          const out = await new Response(proc.stdout).text().catch(() => "");
-          const err = await new Response(proc.stderr).text().catch(() => "");
-          await proc.exited;
-          const sec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
-          const durationText = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
-          this.bgTasks[id].status = "done";
-          this.bgTasks[id].output = (out + (err ? `\n[STDERR]\n${err}` : "")).trim() || "(completed with no output)";
-          if (this.onBgComplete) this.onBgComplete({ id, title, durationText });
-        })();
-        return `Started background task "${title}" with task_id="${id}". Continue working; you will be notified when it completes.`;
-      }
-      if (name === "background_output") {
-        const t = this.bgTasks[String(args.task_id || "")];
-        if (!t) return `Unknown task_id: ${args.task_id}`;
-        logAction(`Checked ${t.id} (${t.status})`, t.title, dur());
-        return t.status === "running" ? `Task ${t.id} ("${t.title}") is still running...` : t.output.slice(-6000);
-      }
           const afterContent = fs.readFileSync(this.resolveSandboxPath(targetRelPath), "utf8");
           this.lastRichEvent = { kind: "patch", path: targetRelPath, lines: this.buildNumberedDiff(beforeFileContent, afterContent) };
         } catch {}
@@ -296,7 +234,7 @@ export class AgentToolRuntime {
         }
         if (act === "add") {
           if (!(await askPerm(`Add device '${args.name}' (${args.ssh_target})`, false))) return "Denied.";
-          nodes[args.name] = { type: "ssh", ssh_target: args.ssh_target, remote_dir: args.remote_dir || "~/jeffrey_brain" };
+          nodes[args.name] = { type: "ssh", ssh_target: args.ssh_target, remote_dir: args.remote_dir || "~/.opendex" };
           fs.writeFileSync(this.nodesFile, JSON.stringify(nodes, null, 2), "utf8");
           logAction(`Added device ${args.name}`, undefined, dur());
           return `Added device ${args.name}.`;
@@ -388,37 +326,6 @@ export class AgentToolRuntime {
         fs.mkdirSync(path.dirname(fp), { recursive: true });
         fs.writeFileSync(fp, args.content || "", "utf8");
         try {
-      if (name === "background_run") {
-        const title = String(args.title || "Background task").slice(0, 60);
-        const cmd = String(args.command || "");
-        const blocked = this.checkCommandSandbox(cmd);
-        if (blocked) return blocked;
-        const ok = await askPerm(`Run background task: ${title}`, false, cmd);
-        if (!ok) return "Denied by user.";
-        const id = "bg_" + Math.random().toString(16).slice(2, 10);
-        const startMs = Date.now();
-        this.bgTasks[id] = { id, title, status: "running", output: "", startMs };
-        logAction(`Started background task ${id}`, title, dur());
-        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : [process.platform === "darwin" ? "/bin/zsh" : "/bin/bash", "-lc", cmd];
-        const proc = Bun.spawn(shellCmd, { cwd: this.cfg.sandboxEnabled ? this.cfg.sandboxDir : process.cwd(), stdout: "pipe", stderr: "pipe" });
-        (async () => {
-          const out = await new Response(proc.stdout).text().catch(() => "");
-          const err = await new Response(proc.stderr).text().catch(() => "");
-          await proc.exited;
-          const sec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
-          const durationText = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
-          this.bgTasks[id].status = "done";
-          this.bgTasks[id].output = (out + (err ? `\n[STDERR]\n${err}` : "")).trim() || "(completed with no output)";
-          if (this.onBgComplete) this.onBgComplete({ id, title, durationText });
-        })();
-        return `Started background task "${title}" with task_id="${id}". Continue working; you will be notified when it completes.`;
-      }
-      if (name === "background_output") {
-        const t = this.bgTasks[String(args.task_id || "")];
-        if (!t) return `Unknown task_id: ${args.task_id}`;
-        logAction(`Checked ${t.id} (${t.status})`, t.title, dur());
-        return t.status === "running" ? `Task ${t.id} ("${t.title}") is still running...` : t.output.slice(-6000);
-      }
           const afterContent = fs.readFileSync(this.resolveSandboxPath(targetRelPath), "utf8");
           this.lastRichEvent = { kind: "patch", path: targetRelPath, lines: this.buildNumberedDiff(beforeFileContent, afterContent) };
         } catch {}
@@ -455,37 +362,6 @@ export class AgentToolRuntime {
         const tmp = path.join(this.cfg.sandboxDir, "_agent_tmp.py");
         fs.writeFileSync(tmp, args.code || "", "utf8");
         try {
-      if (name === "background_run") {
-        const title = String(args.title || "Background task").slice(0, 60);
-        const cmd = String(args.command || "");
-        const blocked = this.checkCommandSandbox(cmd);
-        if (blocked) return blocked;
-        const ok = await askPerm(`Run background task: ${title}`, false, cmd);
-        if (!ok) return "Denied by user.";
-        const id = "bg_" + Math.random().toString(16).slice(2, 10);
-        const startMs = Date.now();
-        this.bgTasks[id] = { id, title, status: "running", output: "", startMs };
-        logAction(`Started background task ${id}`, title, dur());
-        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : [process.platform === "darwin" ? "/bin/zsh" : "/bin/bash", "-lc", cmd];
-        const proc = Bun.spawn(shellCmd, { cwd: this.cfg.sandboxEnabled ? this.cfg.sandboxDir : process.cwd(), stdout: "pipe", stderr: "pipe" });
-        (async () => {
-          const out = await new Response(proc.stdout).text().catch(() => "");
-          const err = await new Response(proc.stderr).text().catch(() => "");
-          await proc.exited;
-          const sec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
-          const durationText = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
-          this.bgTasks[id].status = "done";
-          this.bgTasks[id].output = (out + (err ? `\n[STDERR]\n${err}` : "")).trim() || "(completed with no output)";
-          if (this.onBgComplete) this.onBgComplete({ id, title, durationText });
-        })();
-        return `Started background task "${title}" with task_id="${id}". Continue working; you will be notified when it completes.`;
-      }
-      if (name === "background_output") {
-        const t = this.bgTasks[String(args.task_id || "")];
-        if (!t) return `Unknown task_id: ${args.task_id}`;
-        logAction(`Checked ${t.id} (${t.status})`, t.title, dur());
-        return t.status === "running" ? `Task ${t.id} ("${t.title}") is still running...` : t.output.slice(-6000);
-      }
           const res = spawnSync("python", [tmp], { cwd: this.cfg.sandboxDir, encoding: "utf8", timeout: 45000 });
           logAction("Ran Python script", undefined, dur());
           return ((res.stdout || "") + "\n" + (res.stderr || "")).trim() || "(No output)";

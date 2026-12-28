@@ -4,6 +4,7 @@ import os from "node:os";
 
 export type CheckpointFormat = "gguf" | "safetensors" | "pytorch";
 export type BackendRuntime = "llama.cpp" | "transformers-server" | "vllm";
+export type PermissionMode = "semi" | "ask" | "full";
 
 export interface ModelProfile {
   id: string;
@@ -39,7 +40,7 @@ export interface AppConfig {
   batchThreads: number;
   gpuLayers: number;
   contextSize: number;
-  defaultPermission: "semi" | "ask" | "full";
+  defaultPermission: PermissionMode;
   enableThinkingByDefault: boolean;
   sandboxedByDefault: boolean;
 }

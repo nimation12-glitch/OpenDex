@@ -1,14 +1,14 @@
 import os from "os";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
-import { JeffreyConfig, PermissionMode } from "./config";
+import { AppConfig, PermissionMode, getCpuModelName } from "./config";
 import { UniversalModelServer } from "./server";
 import { TOOLS_SCHEMA, AgentToolRuntime, safeParseArgs } from "./tools";
 import { SessionManager, SavedSession } from "./session_manager";
 import { CommandPaletteModal } from "./command_palette";
 import { SessionSwitcherModal } from "./session_modal";
 
-interface Props { cfg: JeffreyConfig; server: UniversalModelServer; onOpenSetup: () => void; }
+interface Props { cfg: AppConfig; server: UniversalModelServer; onOpenSetup: () => void; }
 type ToolItem = { id: string; category: "cmd" | "read" | "search" | "other"; label: string; detail: string; durationSec: number; };
 type FeedEntry =
   | { id: string; kind: "user"; text: string; time: string; tokens: number }
@@ -21,9 +21,9 @@ type FeedEntry =
   | { id: string; kind: "prose"; text: string; tokens: number; promptTokens: number; durationSec: number; tps: number; time: string; streaming: boolean };
 
 const PERM_OPTIONS: { value: PermissionMode; label: string; desc: string; color: string }[] = [
-  { value: "semi", label: "Semi-Auto", desc: "Auto-runs read/web tools; asks before writes or shell", color: "#38bdf8" },
-  { value: "ask", label: "Always Ask", desc: "Prompts before every tool or shell action", color: "#facc15" },
-  { value: "full", label: "Full Access", desc: "Autonomous execution inside sandbox + web", color: "#f87171" }
+  { value: "ask", label: "Ask for approval", desc: "Always ask to edit external files and use the internet", color: "#facc15" },
+  { value: "semi", label: "Approve for me", desc: "Only ask for actions detected as potentially unsafe", color: "#38bdf8" },
+  { value: "full", label: "Full access", desc: "Unrestricted access to the internet and any file on your computer", color: "#f87171" }
 ];
 const nowTime = () => new Date().toTimeString().slice(0, 8);
 function formatGroupedSummary(items: ToolItem[]): string {
@@ -89,7 +89,7 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
   );
 }
 
-export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
+export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
   const renderer = useRenderer();
   const [perm, setPerm] = useState<PermissionMode>(cfg.defaultPermission);
   const [permOpen, setPermOpen] = useState(false);
@@ -98,7 +98,7 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
   const [sandboxPath, setSandboxPath] = useState(cfg.sandboxDir || process.cwd());
   const [busy, setBusy] = useState(false);
   const [serverReady, setServerReady] = useState(false);
-  const [bootText, setBootText] = useState("Preparing Jeffrey...");
+  const [bootText, setBootText] = useState("Preparing OpenDex...");
   const [tick, setTick] = useState(0);
   const [lastTps, setLastTps] = useState("ready");
   const [ctxUsed, setCtxUsed] = useState(0);
@@ -486,7 +486,7 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
       }
     } catch (err: any) {
       if (err?.name === "AbortError" || stopRequestedRef.current) {
-        setFeed((f) => f.map((item) => item.streaming && item.kind === "prose" ? { ...item, streaming: false, text: (item.text || "") + "\n\n_[Stopped by user]_" } : item.streaming && item.kind === "thought" ? { ...item, streaming: false, collapsed: true } : item));
+        setFeed((f) => f.map((item) => item.kind === "prose" && item.streaming ? { ...item, streaming: false, text: (item.text || "") + "\n\n_[Stopped by user]_" } : item.kind === "thought" && item.streaming ? { ...item, streaming: false, collapsed: true } : item));
       } else {
         messagesRef.current = cleanSnapshot; syncContextCount();
     toolRuntimeRef.current.onBgComplete = (task) => {
@@ -523,7 +523,7 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
             <text fg="#f4f4f5"><b>{sessionTitle}</b></text>
           </box>
           <box paddingLeft={1} paddingRight={1} onMouseDown={startNewSession}><text fg="#71717a"><b>+</b></text></box>
-          <text><span fg="#3f3f46"> │ </span>{serverReady ? <span fg="#4ade80">● Ready ({server.cpuName || cfg.cpuName || os.cpus()?.[0]?.model?.trim() || "CPU"})</span> : <span fg="#facc15">◌ {bootText}</span>}</text>
+          <text><span fg="#3f3f46"> │ </span>{serverReady ? <span fg="#4ade80">● Ready ({getCpuModelName()})</span> : <span fg="#facc15">◌ {bootText}</span>}</text>
         </box>
         <text fg="#71717a">{lastTps}</text>
       </box>
@@ -651,7 +651,7 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
         </box>
       )}
       {filteredSlash.length > 0 && (
-        <box position="absolute" bottom={7} left={2} right={2} backgroundColor="#16161a" border={["left"]} borderStyle="thick" borderColor="#3b82f6" paddingTop={1} paddingBottom={1} flexDirection="column" zIndex={45}>
+        <box position="absolute" bottom={7} left={2} right={2} backgroundColor="#16161a" border={["left"]} borderStyle="heavy" borderColor="#3b82f6" paddingTop={1} paddingBottom={1} flexDirection="column" zIndex={45}>
           {filteredSlash.map((item, idx) => (
             <box key={item.cmd} height={1} paddingLeft={2} paddingRight={2} backgroundColor={idx === slashIdx ? "#27272a" : "#16161a"} flexDirection="row" onMouseDown={() => { setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); item.run(); }}>
               <box width={22}><text fg="#f4f4f5"><b>{item.cmd}</b></text></box>
@@ -661,7 +661,7 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
         </box>
       )}
       {pendingApproval && (
-        <box marginLeft={2} marginRight={2} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="thick" borderColor="#f59e0b" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+        <box marginLeft={2} marginRight={2} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="heavy" borderColor="#f59e0b" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
           <text fg="#f59e0b"><b>△ Permission required</b></text>
           <text fg="#e4e4e7" marginTop={1} marginBottom={1}>$ {pendingApproval.detail || pendingApproval.title}</text>
           <box height={1} flexDirection="row" justifyContent="space-between" alignItems="center">
@@ -682,9 +682,9 @@ export function JeffreyOpenTUI({ cfg, server, onOpenSetup }: Props) {
       )}
 
       <box height={6} flexShrink={0} marginLeft={2} marginRight={2} marginBottom={1} flexDirection="column">
-        <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="thick" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
+        <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="heavy" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
           <box height={1} flexDirection="row" alignItems="center">
-            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !pendingApproval} placeholder={busy ? "Queue another prompt while Jeffrey works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
+            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
           </box>
           <box height={1} flexDirection="row" alignItems="center">
             <box onMouseDown={() => setPermOpen((v) => !v)}><text fg="#3b82f6"><b>{activePerm.label}</b></text></box>
