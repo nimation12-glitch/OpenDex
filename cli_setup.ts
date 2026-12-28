@@ -65,7 +65,7 @@ async function ensureBackendInstalled(backend: string, hw: HardwareProbe): Promi
   if (backend === "llama.cpp" && !hw.hasLlamaServer) {
     const pick = await selectPrompt("llama.cpp (llama-server) is missing. Install automatically into ~/.opendex/bin?", [
       { label: "Yes -- download & install llama.cpp automatically (Recommended)", hint: "No sudo required" },
-      { label: "Skip -- I will install llama-server manually", hint: "winget / brew / build from source" }
+      { label: "Skip -- I will install llama-server manually", hint: "brew / winget / build from source" }
     ]);
     if (pick === 0) {
       const binDir = path.join(os.homedir(), ".opendex", "bin");
@@ -197,9 +197,9 @@ export async function runInitialInstallCLI(): Promise<AppConfig> {
   const agentName = (await textPrompt("Assistant name:", base.agentName)) || base.agentName;
   const userName = (await textPrompt("Your display name:", base.userName)) || base.userName;
   const permIdx = await selectPrompt("Default permission bits:", [
-    { label: "Semi-Auto (Recommended)", hint: "Auto-runs read/web tools; asks before writes or shell" },
-    { label: "Always Ask", hint: "Confirm every tool or shell action" },
-    { label: "Full Access", hint: "Autonomous execution without confirmation prompts" }
+    { label: "Approve for me (Recommended)", hint: "Only ask for actions detected as potentially unsafe" },
+    { label: "Ask for approval", hint: "Always ask to edit external files and use the internet" },
+    { label: "Full access", hint: "Unrestricted access to the internet and any file on your computer" }
   ]);
   const updated: AppConfig = { ...base, agentName, userName, defaultPermission: permIdx === 1 ? "ask" : permIdx === 2 ? "full" : "semi" };
   saveConfig(updated);

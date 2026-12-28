@@ -362,7 +362,7 @@ export class AgentToolRuntime {
         const tmp = path.join(this.cfg.sandboxDir, "_agent_tmp.py");
         fs.writeFileSync(tmp, args.code || "", "utf8");
         try {
-          const res = spawnSync("python", [tmp], { cwd: this.cfg.sandboxDir, encoding: "utf8", timeout: 45000 });
+          const res = spawnSync(process.platform === "win32" ? "python" : "python3", [tmp], { cwd: this.cfg.sandboxDir, encoding: "utf8", timeout: 45000 });
           logAction("Ran Python script", undefined, dur());
           return ((res.stdout || "") + "\n" + (res.stderr || "")).trim() || "(No output)";
         } finally {
@@ -385,7 +385,7 @@ export class AgentToolRuntime {
         const isSafe = SAFE_READ_PREFIXES.some((p) => cmd.toLowerCase().startsWith(p)) && !/[>|;&]/.test(cmd);
         if (!(await askPerm(`Run command: ${cmd}`, isSafe))) return "Denied.";
         setPhase("Running command...");
-        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : ["bash", "-lc", cmd];
+        const shellCmd = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", cmd] : [process.platform === "darwin" ? "/bin/zsh" : "/bin/bash", "-lc", cmd];
         const res = spawnSync(shellCmd[0], shellCmd.slice(1), { cwd: this.cfg.sandboxDir, encoding: "utf8", timeout: 45000 });
         logAction("Ran 1 command", `> ${cmd}`, dur());
         return ((res.stdout || "") + "\n" + (res.stderr || "")).trim() || "(No output)";
