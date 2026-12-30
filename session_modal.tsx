@@ -43,20 +43,20 @@ export function SessionSwitcherModal({ sessions, activeId, onSelect, onDelete, o
         <input focused flexGrow={1} placeholder="Search sessions" onInput={(v: string) => { setQuery(v); setSelIdx(0); }} />
       </box>
       <scrollbox flexGrow={1}>
-        <box height={1} paddingLeft={1} paddingRight={1} backgroundColor={selIdx === 0 ? "#f4a261" : "#18181b"} flexDirection="row" justifyContent="space-between" onMouseDown={() => { onClose(); onNewSession(); }}>
-          <text fg={selIdx === 0 ? "#111113" : "#4ade80"}><b>+ New session</b></text>
-          <text fg={selIdx === 0 ? "#111113" : "#71717a"}>ctrl+n</text>
+        <box height={1} paddingLeft={1} paddingRight={1} backgroundColor={selIdx === 0 ? "#1e3a5f" : "#18181b"} flexDirection="row" justifyContent="space-between" onMouseDown={() => { onClose(); onNewSession(); }}>
+          <text fg={selIdx === 0 ? "#86efac" : "#4ade80"}><b>+ New session</b></text>
+          <text fg={selIdx === 0 ? "#93c5fd" : "#71717a"}>ctrl+n</text>
         </box>
         {filtered.map((s, i) => {
           const active = selIdx === i + 1;
           return (
-            <box key={s.id} height={1} paddingLeft={1} paddingRight={1} backgroundColor={active ? "#f4a261" : "#18181b"} flexDirection="row" justifyContent="space-between">
+            <box key={s.id} height={1} paddingLeft={1} paddingRight={1} backgroundColor={active ? "#1e3a5f" : "#18181b"} flexDirection="row" justifyContent="space-between">
               <box flexGrow={1} onMouseDown={() => { onClose(); onSelect(s); }}>
-                <text fg={active ? "#111113" : "#e4e4e7"}>{active ? <b>{s.title}</b> : s.title}{s.id === activeId ? " (current)" : ""}</text>
+                <text fg={active ? "#f4f4f5" : "#e4e4e7"}>{active ? <b>{s.title}</b> : s.title}{s.id === activeId ? " (current)" : ""}</text>
               </box>
               <box flexDirection="row">
-                <text fg={active ? "#111113" : "#71717a"}>{(s.updatedAt || "").slice(0, 16).replace("T", " ")}  </text>
-                <box onMouseDown={() => onDelete(s.id)}><text fg={active ? "#7f1d1d" : "#f87171"}><b>[×]</b></text></box>
+                <text fg={active ? "#93c5fd" : "#71717a"}>{(s.updatedAt || "").slice(0, 16).replace("T", " ")}  </text>
+                <box onMouseDown={() => onDelete(s.id)}><text fg={active ? "#fecaca" : "#f87171"}><b>[×]</b></text></box>
               </box>
             </box>
           );

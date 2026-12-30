@@ -79,13 +79,13 @@ export function CommandPaletteModal({ commands, onClose }: PaletteProps) {
                     height={1}
                     paddingLeft={1}
                     paddingRight={1}
-                    backgroundColor={active ? "#f4a261" : "#18181b"}
+                    backgroundColor={active ? "#1e3a5f" : "#18181b"}
                     flexDirection="row"
                     justifyContent="space-between"
                     onMouseDown={() => { onClose(); cmd.action(); }}
                   >
-                    <text fg={active ? "#111113" : "#e4e4e7"}>{active ? <b>{cmd.label}</b> : cmd.label}</text>
-                    <text fg={active ? "#111113" : "#71717a"}>{cmd.shortcut || ""}</text>
+                    <text fg={active ? "#f4f4f5" : "#e4e4e7"}>{active ? <b>{cmd.label}</b> : cmd.label}</text>
+                    <text fg={active ? "#93c5fd" : "#71717a"}>{cmd.shortcut || ""}</text>
                   </box>
                 );
               })}

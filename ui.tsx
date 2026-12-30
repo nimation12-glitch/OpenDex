@@ -59,7 +59,7 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
       {blocks.map((block, bIdx) => {
         if (!block) return null;
         if (block.startsWith("```")) {
-          const lines = block.replace(/^```[^\n]*\n?/, "").replace(/```\s*\$/, "").split("\n");
+          const lines = block.replace(/^```[^\n]*\n?/, "").replace(/```\s*$/, "").split("\n");
           const langMatch = block.match(/^```([a-zA-Z0-9_-]+)/);
           const lang = langMatch ? langMatch[1] : "text";
           return (
@@ -125,6 +125,19 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
   const buildSystemPrompt = (notes = "") => toolRuntimeRef.current.getSystemPrompt(notes);
   const messagesRef = useRef<any[]>([buildSystemPrompt("")]);
 
+  // Background-task completions arrive as queued prompts. The handler only
+  // closes over stable refs, so it is assigned once in the mount effect.
+  const handleBgComplete = (task: any) => {
+    const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
+    const qId = `${Date.now()}-${Math.random()}-bg`;
+    if (isBusyRef.current) {
+      promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
+      setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
+    } else if (submitRef.current) {
+      submitRef.current(msg);
+    }
+  };
+
   const syncContextCount = () => {
     const effectiveCtx = Math.min(cfg.contextSize, 12000);
     const maxChars = Math.max(3000, (effectiveCtx - 700) * 3.5);
@@ -135,16 +148,8 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
 
   useEffect(() => {
     syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    };
+    toolRuntimeRef.current.onBgComplete = handleBgComplete;
+
     let mounted = true;
     server.start((m: string) => { if (mounted) setBootText(m); }).then(() => { if (mounted) setServerReady(true); }).catch((e: any) => { if (mounted) setBootText(`Error: ${e?.message || e}`); });
     return () => { mounted = false; };
@@ -165,37 +170,26 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     return () => clearInterval(id);
   }, [busy]);
 
-  const stopGeneration = () => { stopRequestedRef.current = true; try { activeAbortRef.current?.abort(); } catch {} activeAbortRef.current = null; isBusyRef.current = false; setBusy(false);
-      if (!stopRequestedRef.current && promptQueueRef.current.length > 0 && submitRef.current) {
-        const nextItem = promptQueueRef.current.shift()!;
-        setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
-      } };
+  const stopGeneration = () => {
+    stopRequestedRef.current = true;
+    try { activeAbortRef.current?.abort(); } catch {}
+    activeAbortRef.current = null;
+    isBusyRef.current = false; setBusy(false);
+    // Advance the queue: handleSubmit resets the stop flag, so the next
+    // queued prompt still runs after an explicit interrupt.
+    if (promptQueueRef.current.length > 0 && submitRef.current) {
+      const nextItem = promptQueueRef.current.shift()!;
+      setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
+    }
+  };
   const shutdownAll = () => { stopGeneration(); try { server.stop(); } catch {} try { renderer.destroy(); } catch {} process.exit(0); };
   const requestApproval = (t: string, d: string) => perm === "full" ? Promise.resolve(true) : new Promise<boolean>((r) => setPendingApproval({ title: t, detail: d, resolve: r }));
   const startNewSession = () => { sessionIdRef.current = `session-${Date.now()}`; sessionTitleRef.current = "New session"; setSessionTitle("New session"); messagesRef.current = [buildSystemPrompt("")]; syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    }; setFeed([]); };
+ setFeed([]); };
   const deleteSessionById = (id: string) => { sessionMgrRef.current.deleteSession(id); setSavedSessions(sessionMgrRef.current.listSessions()); if (id === sessionIdRef.current) startNewSession(); };
   const forkSession = () => { const id = `session-${Date.now()}`, t = `${sessionTitleRef.current} (fork)`; sessionIdRef.current = id; sessionTitleRef.current = t; setSessionTitle(t); sessionMgrRef.current.saveSession(id, t, messagesRef.current, feed, toolRuntimeRef.current.sessionNotes); };
   const undoLastTurn = () => { if (messagesRef.current.length > 1) messagesRef.current.pop(); if (messagesRef.current.length > 1 && messagesRef.current[messagesRef.current.length - 1]?.role === "user") messagesRef.current.pop(); syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    }; setFeed((f) => f.slice(0, Math.max(0, f.length - 2))); };
+ setFeed((f) => f.slice(0, Math.max(0, f.length - 2))); };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -225,16 +219,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     try {
       const { compacted, summary } = await sessionMgrRef.current.compactMessages(messagesRef.current, server.baseUrl, cfg.modelDisplayName, ctrl.signal);
       messagesRef.current = compacted; syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    };
+
       setFeed((f) => [...f, { id: `${Date.now()}-c`, kind: "action_group", expanded: true, items: [{ id: "c1", category: "other", label: "Compacted session context", detail: summary, durationSec: 0 }] }]);
     } catch (e: any) {
       if (e?.name !== "AbortError") setFeed((f) => [...f, { id: `${Date.now()}-ce`, kind: "action_group", expanded: false, items: [{ id: "ce1", category: "other", label: `Compact failed: ${e?.message || e}`, detail: "", durationSec: 0 }] }]);
@@ -301,7 +286,13 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (filteredSlash.length > 0 && filteredSlash[slashIdx]) { const c = filteredSlash[slashIdx]; setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); c.run(); return; }
     setSlashQuery("");
     if (!text) return;
-    if (isBusyRef.current && !fromQueueId) {
+    if (isBusyRef.current) {
+      if (fromQueueId) {
+        // a drain race fired us while another turn already restarted —
+        // put the prompt back; the active turn's finally block re-drains it
+        promptQueueRef.current.push({ id: fromQueueId, text, sender: cfg.userName || "user" });
+        return;
+      }
       setInputKey((k) => k + 1);
       const qId = `${Date.now()}-${Math.random()}-q`;
       promptQueueRef.current.push({ id: qId, text, sender: cfg.userName || "user" });
@@ -335,16 +326,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (sessionTitleRef.current === "New session") { const t = text.slice(0, 42); sessionTitleRef.current = t; setSessionTitle(t); }
     setFeed((f) => [...f, { id: `${Date.now()}-u`, kind: "user", text, time: nowTime(), tokens: Math.max(1, Math.ceil(text.length / 4)) }]);
     messagesRef.current.push({ role: "user", content: text }); syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    };
+
 
     try {
       let turnIndex = 0;
@@ -461,44 +443,17 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             }
             messagesRef.current.push({ role: "tool", tool_call_id: tc.id, content: String(toolOutput || "(no output)") });
             syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    };
+
           }
         } else { if (fullText) messagesRef.current.push({ role: "assistant", content: fullText }); syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    }; break; }
+ break; }
       }
     } catch (err: any) {
       if (err?.name === "AbortError" || stopRequestedRef.current) {
         setFeed((f) => f.map((item) => item.kind === "prose" && item.streaming ? { ...item, streaming: false, text: (item.text || "") + "\n\n_[Stopped by user]_" } : item.kind === "thought" && item.streaming ? { ...item, streaming: false, collapsed: true } : item));
       } else {
         messagesRef.current = cleanSnapshot; syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    };
+
         setFeed((f) => [...f.filter((x) => !(x.kind === "thought" && !x.text.trim())), { id: `${Date.now()}-err`, kind: "prose", text: `Error: ${err?.message || err}`, tokens: 0, promptTokens: 0, durationSec: 0, tps: 0, time: nowTime(), streaming: false }]);
       }
     } finally {
@@ -530,16 +485,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
 
       {showSessions && (
         <SessionSwitcherModal sessions={savedSessions} activeId={sessionIdRef.current} onClose={() => setShowSessions(false)} onDelete={deleteSessionById} onNewSession={startNewSession} onSelect={(s) => { sessionIdRef.current = s.id; sessionTitleRef.current = s.title; setSessionTitle(s.title); toolRuntimeRef.current.sessionNotes = s.notes || ""; messagesRef.current = s.messages; syncContextCount();
-    toolRuntimeRef.current.onBgComplete = (task) => {
-      const msg = `[BACKGROUND TASK COMPLETED] Task "${task.title}" finished in ${task.durationText}. Use background_output with task_id="${task.id}" to get results.`;
-      const qId = `${Date.now()}-${Math.random()}-bg`;
-      if (isBusyRef.current) {
-        promptQueueRef.current.push({ id: qId, text: msg, sender: cfg.userName || "user" });
-        setFeed((f) => [...f, { id: qId, kind: "queued", text: msg, sender: cfg.userName || "user" }]);
-      } else if (submitRef.current) {
-        submitRef.current(msg);
-      }
-    }; setFeed(s.feed || []); }} />
+ setFeed(s.feed || []); }} />
       )}
       {showPalette && (
         <CommandPaletteModal onClose={() => setShowPalette(false)} commands={[
@@ -568,6 +514,12 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       )}
 
       <scrollbox flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} stickyScroll stickyStart="bottom">
+        {feed.length === 0 && (
+          <box flexDirection="column" paddingLeft={1} paddingTop={2} paddingBottom={1}>
+            <text fg="#e4e4e7"><b>{cfg.modelDisplayName}</b></text>
+            <text fg="#71717a" marginTop={1}>Ask anything to start · <span fg="#e4e4e7">/</span> commands · <span fg="#e4e4e7">ctrl+p</span> palette · <span fg="#e4e4e7">ctrl+s</span> sessions</text>
+          </box>
+        )}
         {feed.map((item) => {
           if (item.kind === "queued") return (
             <box key={item.id} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="single" borderColor="#a855f7" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
@@ -608,7 +560,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
               </box>
               {item.expanded && (
                 <box marginTop={1} border={["left"]} borderStyle="single" borderColor="#27272a" paddingLeft={2} flexDirection="column">
-                  {item.items.map((sub) => <text key={sub.id} fg="#71717a">• {sub.label} ({sub.durationSec}s){sub.detail ? `: ${sub.detail.slice(0, 120)}` : ""}</text>)}
+                  {item.items.map((sub) => <text key={sub.id} fg="#71717a">• {sub.label} ({sub.durationSec}s){sub.detail ? `: ${sub.detail.length > 120 ? sub.detail.slice(0, 120) + "…" : sub.detail}` : ""}</text>)}
                 </box>
               )}
             </box>
@@ -620,7 +572,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
               </box>
               {item.expanded && item.lines.map((ln, idx) => (
                 <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : "#16161a"} flexDirection="row">
-                  <text fg={ln.sign === "-" ? "#f87171" : ln.sign === "+" ? "#4ade80" : "#52525b"}>{ln.num} {ln.sign} </text>
+                  <text fg={ln.sign === "-" ? "#f87171" : ln.sign === "+" ? "#4ade80" : "#71717a"}>{ln.num} {ln.sign} </text>
                   <text fg={ln.sign === "-" ? "#fca5a5" : ln.sign === "+" ? "#86efac" : "#d4d4d8"}>{ln.text}</text>
                 </box>
               ))}
@@ -632,7 +584,10 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
                 <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#52525b">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
               {item.expanded && item.output && (
-                <box marginTop={1} flexDirection="column">{item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)}</box>
+                <box marginTop={1} flexDirection="column">
+                  {item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)}
+                  {item.output.split("\n").length > 14 && <text fg="#52525b">… +{item.output.split("\n").length - 14} more lines</text>}
+                </box>
               )}
             </box>
           );
