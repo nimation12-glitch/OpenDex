@@ -190,6 +190,35 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
   const forkSession = () => { const id = `session-${Date.now()}`, t = `${sessionTitleRef.current} (fork)`; sessionIdRef.current = id; sessionTitleRef.current = t; setSessionTitle(t); sessionMgrRef.current.saveSession(id, t, messagesRef.current, feed, toolRuntimeRef.current.sessionNotes); };
   const undoLastTurn = () => { if (messagesRef.current.length > 1) messagesRef.current.pop(); if (messagesRef.current.length > 1 && messagesRef.current[messagesRef.current.length - 1]?.role === "user") messagesRef.current.pop(); syncContextCount();
  setFeed((f) => f.slice(0, Math.max(0, f.length - 2))); };
+  // /retry: cut the whole last turn (user msg + any tool/assistant turns after
+  // it) and resubmit the original prompt via submitRef — handleSubmit is
+  // declared after this point, same pattern as handleBgComplete.
+  const retryLastTurn = () => {
+    setSlashQuery(""); setSlashIdx(0);
+    if (isBusyRef.current) {
+      setFeed((f) => [...f, { id: `${Date.now()}-rb`, kind: "action_group", expanded: false, items: [{ id: "rb1", category: "other", label: "Can't retry while a turn is running — ESC to stop first.", detail: "", durationSec: 0 }] }]);
+      return;
+    }
+    const msgs = messagesRef.current;
+    let lastUserIdx = -1;
+    for (let i = msgs.length - 1; i >= 1; i--) {
+      const m = msgs[i];
+      if (m?.role === "user" && typeof m.content === "string" && m.content.trim()) { lastUserIdx = i; break; }
+    }
+    if (lastUserIdx === -1) {
+      setFeed((f) => [...f, { id: `${Date.now()}-rb0`, kind: "action_group", expanded: false, items: [{ id: "rb0", category: "other", label: "Nothing to retry yet — no user prompt in this session.", detail: "", durationSec: 0 }] }]);
+      return;
+    }
+    const text = String(msgs[lastUserIdx].content);
+    messagesRef.current = msgs.slice(0, lastUserIdx); syncContextCount();
+    setFeed((f) => {
+      const idxs: number[] = [];
+      f.forEach((x, i) => { if (x.kind === "user") idxs.push(i); });
+      const last = idxs.length ? idxs[idxs.length - 1] : -1;
+      return last === -1 ? f : f.slice(0, last);
+    });
+    if (submitRef.current) submitRef.current(text);
+  };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -245,6 +274,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     { cmd: "/setup", desc: "Open settings", run: onOpenSetup },
     { cmd: "/think", desc: "Toggle thinking mode", run: () => setThinking((v) => !v) },
     { cmd: "/undo", desc: "Undo previous message", run: undoLastTurn },
+    { cmd: "/retry", desc: "Retry last prompt", run: retryLastTurn },
     { cmd: "/exit", desc: "Quit & stop server", run: shutdownAll }
   ];
   const filteredSlash = slashQuery.startsWith("/") ? SLASH_COMMANDS.filter((s) => s.cmd.startsWith(slashQuery.toLowerCase()) || s.desc.toLowerCase().includes(slashQuery.slice(1).toLowerCase())) : [];
@@ -319,6 +349,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (text === "/delete-session") { deleteSessionById(sessionIdRef.current); return; }
     if (text === "/fork") { forkSession(); return; }
     if (text === "/undo") { undoLastTurn(); return; }
+    if (text === "/retry") { retryLastTurn(); return; }
     if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
 
     stopRequestedRef.current = false; isBusyRef.current = true; setBusy(true);
@@ -498,6 +529,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "fk", section: "Session", label: "Fork session", action: forkSession },
           { id: "cp", section: "Session", label: "Compact session", shortcut: "ctrl+k", action: runCompact },
           { id: "un", section: "Session", label: "Undo previous message", action: undoLastTurn },
+          { id: "ry", section: "Session", label: "Retry last prompt", action: retryLastTurn },
           { id: "dl", section: "Session", label: "Delete current session", shortcut: "/delete-session", action: () => deleteSessionById(sessionIdRef.current) },
           { id: "qt", section: "Session", label: "Quit & stop server", shortcut: "ctrl+q", action: shutdownAll }
         ]} />
