@@ -3,12 +3,14 @@ import React from "react";
 import { createCliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
 import { loadConfig } from "./config";
+import { setTheme } from "./theme";
 import { runInitialInstallCLI, runModelManagerCLI } from "./cli_setup";
 import { UniversalModelServer } from "./server";
 import { OpenDexTUI } from "./ui";
 
 const arg1 = (process.argv[2] || "").toLowerCase();
 let cfg = loadConfig();
+setTheme(cfg.theme || "zinc");
 
 if (arg1 === "setup" || arg1 === "--setup" || !cfg || !cfg.modelPath) {
   cfg = await runInitialInstallCLI();

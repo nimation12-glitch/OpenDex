@@ -4,7 +4,7 @@ import path from "node:path";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
 import type { ScrollBoxRenderable } from "@opentui/core";
-import { AppConfig, PermissionMode, getCpuModelName, loadModels, activateModelProfile, type ModelProfile } from "./config";
+import { AppConfig, PermissionMode, getCpuModelName, loadModels, activateModelProfile, saveConfig, type ModelProfile } from "./config";
 import { UniversalModelServer } from "./server";
 import { TOOLS_SCHEMA, AgentToolRuntime, safeParseArgs } from "./tools";
 import { SessionManager, SavedSession } from "./session_manager";
@@ -12,6 +12,7 @@ import { CommandPaletteModal } from "./command_palette";
 import { SessionSwitcherModal } from "./session_modal";
 import { FindModal, type FindMatch } from "./find_modal";
 import { ModelSwitcherModal } from "./model_modal";
+import { getTheme, setTheme, themeNames, themes } from "./theme";
 
 interface Props { cfg: AppConfig; server: UniversalModelServer; onOpenSetup: () => void; }
 type ToolItem = { id: string; category: "cmd" | "read" | "search" | "other"; label: string; detail: string; durationSec: number; };
@@ -43,21 +44,23 @@ function formatGroupedSummary(items: ToolItem[]): string {
   return parts.join("   ");
 }
 
-function InlineRichText({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) {
+function InlineRichText({ text, fg = getTheme().focus }: { text: string; fg?: string }) {
+  const t = getTheme();
   const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return (
     <text fg={fg}>
       {tokens.map((tok, i) => {
-        if (tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2) return <span key={i} bg="#27272a" fg="#38bdf8">{" "}{tok.slice(1, -1)}{" "}</span>;
+        if (tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2) return <span key={i} bg={t.border} fg="#38bdf8">{" "}{tok.slice(1, -1)}{" "}</span>;
         if (tok.startsWith("**") && tok.endsWith("**") && tok.length >= 4) return <span key={i} fg="#ffffff"><b>{tok.slice(2, -2)}</b></span>;
-        if (tok.startsWith("*") && tok.endsWith("*") && tok.length >= 2) return <span key={i} fg="#d4d4d8"><i>{tok.slice(1, -1)}</i></span>;
+        if (tok.startsWith("*") && tok.endsWith("*") && tok.length >= 2) return <span key={i} fg={t.textSoft}><i>{tok.slice(1, -1)}</i></span>;
         return <span key={i}>{tok}</span>;
       })}
     </text>
   );
 }
 
-function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) {
+function MarkdownBlock({ text, fg = getTheme().focus }: { text: string; fg?: string }) {
+  const t = getTheme();
   const blocks = text.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
   return (
     <box flexDirection="column">
@@ -68,8 +71,8 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
           const langMatch = block.match(/^```([a-zA-Z0-9_-]+)/);
           const lang = langMatch ? langMatch[1] : "text";
           return (
-            <box key={bIdx} marginTop={1} marginBottom={1} backgroundColor="#16161a" border borderStyle="rounded" borderColor="#27272a" paddingLeft={1} paddingRight={1} flexDirection="column">
-              <text fg="#71717a">{lang}</text>
+            <box key={bIdx} marginTop={1} marginBottom={1} backgroundColor={t.panel} border borderStyle="rounded" borderColor={t.border} paddingLeft={1} paddingRight={1} flexDirection="column">
+              <text fg={t.textMute}>{lang}</text>
               {lines.map((cLine, cIdx) => <text key={cIdx} fg="#a5f3fc">{cLine || " "}</text>)}
             </box>
           );
@@ -82,7 +85,7 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
               if (trimmed.startsWith("### ")) return <text key={lIdx} fg="#38bdf8" marginTop={1}><b>{trimmed.slice(4)}</b></text>;
               if (trimmed.startsWith("## ")) return <text key={lIdx} fg="#38bdf8" marginTop={1}><b>{trimmed.slice(3)}</b></text>;
               if (trimmed.startsWith("# ")) return <text key={lIdx} fg="#ffffff" marginTop={1}><b>{trimmed.slice(2)}</b></text>;
-              if (trimmed.startsWith("> ")) return <box key={lIdx} border={["left"]} borderStyle="single" borderColor="#52525b" paddingLeft={1}><InlineRichText text={trimmed.slice(2)} fg="#a1a1aa" /></box>;
+              if (trimmed.startsWith("> ")) return <box key={lIdx} border={["left"]} borderStyle="single" borderColor={t.textFaint} paddingLeft={1}><InlineRichText text={trimmed.slice(2)} fg={t.textDim} /></box>;
               const m = line.match(/^(\s*)([-*•]|\d+\.)\s+(.*)$/);
               if (m) return <box key={lIdx} paddingLeft={1 + Math.floor((m[1]?.length || 0) / 2)} flexDirection="row"><text fg="#d97757">{m[2].endsWith(".") ? m[2] : "•"} </text><InlineRichText text={m[3]} fg={fg} /></box>;
               return <InlineRichText key={lIdx} text={line} fg={fg} />;
@@ -96,6 +99,10 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
 
 export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup }: Props) {
   const renderer = useRenderer();
+  // Snapshot of the active theme; a /theme switch bumps themeTick to
+  // re-render every surface from the new token values.
+  const t = getTheme();
+  const [, setThemeTick] = useState(0);
   // cfg/server become state so a model switch can replace them in place;
   // every closure below rebinds on re-render, submitRef carries the latest
   // handleSubmit to queue drains.
@@ -323,6 +330,34 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
     setTimeout(() => { feedScrollRef.current?.scrollChildIntoView(entryId, { align: "nearest", inset: 1 }); }, 30);
   };
   const openModelSwitcher = () => { setModelProfiles(loadModels()); setShowModels(true); };
+  // /theme: list presets, or switch the module theme and force a full
+  // re-render; the choice persists to config.json for next boot.
+  const switchTheme = (arg: string) => {
+    const name = arg.trim().toLowerCase();
+    const current = cfg.theme || "zinc";
+    if (!name) {
+      setFeed((f) => [...f, {
+        id: `${Date.now()}-th`,
+        kind: "action_group",
+        expanded: true,
+        items: [
+          ...themeNames().map((n, i) => ({ id: `th${i}`, category: "other" as const, label: `${n === current ? "●" : "○"} ${n}`, detail: n === current ? "current" : "", durationSec: 0 })),
+          { id: "thx", category: "other", label: "Switch with /theme <name>", detail: "", durationSec: 0 }
+        ]
+      }]);
+      return;
+    }
+    if (!themes[name]) {
+      setFeed((f) => [...f, { id: `${Date.now()}-thx`, kind: "action_group", expanded: false, items: [{ id: "thx1", category: "other", label: `Unknown theme "${name}" — try: ${themeNames().join(", ")}`, detail: "", durationSec: 0 }] }]);
+      return;
+    }
+    setTheme(name);
+    const newCfg = { ...cfg, theme: name };
+    setCfg(newCfg);
+    try { saveConfig(newCfg); } catch {}
+    setThemeTick((x) => x + 1);
+    setFeed((f) => [...f, { id: `${Date.now()}-ths`, kind: "action_group", expanded: false, items: [{ id: "ths1", category: "other", label: `Theme → ${name}`, detail: "saved to config.json", durationSec: 0 }] }]);
+  };
   // Hot model switch: persist the profile, retire the old server process,
   // and boot a fresh UniversalModelServer - no TUI restart, session kept.
   const switchModelProfile = async (m: ModelProfile) => {
@@ -408,6 +443,7 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
     { cmd: "/prompt", desc: "Show ~/.opendex/system_prompt.md path & reload", run: () => { messagesRef.current[0] = buildSystemPrompt(toolRuntimeRef.current.sessionNotes); setFeed((f) => [...f, { id: `${Date.now()}-pr`, kind: "action_group", expanded: true, items: [{ id: "pr1", category: "other", label: `Reloaded safeguards from ${cfg.opendexDir}/system_prompt.md`, detail: String(messagesRef.current[0]?.content || "").slice(0, 240), durationSec: 0 }] }]); } },
     { cmd: "/delete-session", desc: "Delete current session", run: () => deleteSessionById(sessionIdRef.current) },
     { cmd: "/find", desc: "Find in feed (ctrl+f)", run: () => setShowFind(true) },
+    { cmd: "/theme", desc: "Switch color theme (/theme <name>)", run: () => switchTheme("") },
     { cmd: "/fork", desc: "Fork session", run: forkSession },
     { cmd: "/mode", desc: "Cycle permission mode", run: () => setPermOpen(true) },
     { cmd: "/model", desc: "Add or switch AI model", run: openModelSwitcher },
@@ -498,6 +534,7 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
     if (text === "/delete-session") { deleteSessionById(sessionIdRef.current); return; }
     if (text === "/fork") { forkSession(); return; }
     if (text === "/find") { setShowFind(true); return; }
+    if (text === "/theme" || text.startsWith("/theme ")) { switchTheme(text.slice(6)); return; }
     if (text === "/undo") { undoLastTurn(); return; }
     if (text === "/retry") { retryLastTurn(); return; }
     if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
@@ -680,16 +717,16 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
   const effectiveCtx = Math.min(cfg.contextSize, 12000);
 
   return (
-    <box flexDirection="column" width="100%" height="100%" backgroundColor="#111113">
-      <box height={1} width="100%" flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2} backgroundColor="#16161a">
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={t.root}>
+      <box height={1} width="100%" flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2} backgroundColor={t.panel}>
         <box flexDirection="row" alignItems="center">
-          <box backgroundColor="#27272a" paddingLeft={1} paddingRight={1} onMouseDown={() => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions((v) => !v); }}>
-            <text fg="#f4f4f5"><b>{sessionTitle}</b></text>
+          <box backgroundColor={t.border} paddingLeft={1} paddingRight={1} onMouseDown={() => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions((v) => !v); }}>
+            <text fg={t.focus}><b>{sessionTitle}</b></text>
           </box>
-          <box paddingLeft={1} paddingRight={1} onMouseDown={startNewSession}><text fg="#71717a"><b>+</b></text></box>
-          <text><span fg="#3f3f46"> │ </span>{serverReady ? <span fg="#4ade80">● Ready ({getCpuModelName()})</span> : <span fg="#facc15">◌ {bootText}</span>}</text>
+          <box paddingLeft={1} paddingRight={1} onMouseDown={startNewSession}><text fg={t.textMute}><b>+</b></text></box>
+          <text><span fg={t.borderStrong}> │ </span>{serverReady ? <span fg="#4ade80">● Ready ({getCpuModelName()})</span> : <span fg="#facc15">◌ {bootText}</span>}</text>
         </box>
-        <text fg="#71717a">{lastTps}</text>
+        <text fg={t.textMute}>{lastTps}</text>
       </box>
 
       {showSessions && (
@@ -703,6 +740,7 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
           { id: "md", section: "Suggested", label: "Cycle permission mode", shortcut: "click pill", action: () => setPermOpen(true) },
           { id: "md2", section: "Suggested", label: "Add / switch AI model", shortcut: "/model", action: openModelSwitcher },
           { id: "fd", section: "Suggested", label: "Find in feed", shortcut: "ctrl+f", action: () => setShowFind(true) },
+          { id: "th", section: "Session", label: "Switch color theme", shortcut: "/theme", action: () => switchTheme("") },
           { id: "sb2", section: "Suggested", label: sandboxOn ? "Disable sandbox (full computer access)" : "Enable workspace sandbox", shortcut: "/sandbox", action: () => applySandbox(!sandboxOn) },
           { id: "th", section: "Session", label: `Toggle thinking (${thinking ? "on" : "off"})`, shortcut: "ctrl+t", action: () => setThinking((v) => !v) },
           { id: "fk", section: "Session", label: "Fork session", action: forkSession },
@@ -723,10 +761,10 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
       )}
 
       {permOpen && (
-        <box position="absolute" bottom={7} left={2} width={64} backgroundColor="#18181b" border borderStyle="rounded" borderColor="#3f3f46" padding={1} flexDirection="column" zIndex={40}>
+        <box position="absolute" bottom={7} left={2} width={64} backgroundColor={t.modal} border borderStyle="rounded" borderColor={t.borderStrong} padding={1} flexDirection="column" zIndex={40}>
           {PERM_OPTIONS.map((opt) => (
-            <box key={opt.value} paddingLeft={1} backgroundColor={opt.value === perm ? "#27272a" : "#18181b"} onMouseDown={() => { setPerm(opt.value); setPermOpen(false); }}>
-              <text><span fg={opt.color}><b>{opt.label}</b></span><span fg="#71717a"> — {opt.desc}</span></text>
+            <box key={opt.value} paddingLeft={1} backgroundColor={opt.value === perm ? t.border : t.modal} onMouseDown={() => { setPerm(opt.value); setPermOpen(false); }}>
+              <text><span fg={opt.color}><b>{opt.label}</b></span><span fg={t.textMute}> — {opt.desc}</span></text>
             </box>
           ))}
         </box>
@@ -735,24 +773,24 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
       <scrollbox ref={feedScrollRef} flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} stickyScroll stickyStart="bottom">
         {feed.length === 0 && (
           <box flexDirection="column" paddingLeft={1} paddingTop={2} paddingBottom={1}>
-            <text fg="#e4e4e7"><b>{cfg.modelDisplayName}</b></text>
-            <text fg="#71717a" marginTop={1}>Ask anything to start · <span fg="#e4e4e7">/</span> commands · <span fg="#e4e4e7">ctrl+p</span> palette · <span fg="#e4e4e7">ctrl+s</span> sessions</text>
+            <text fg={t.text}><b>{cfg.modelDisplayName}</b></text>
+            <text fg={t.textMute} marginTop={1}>Ask anything to start · <span fg={t.text}>/</span> commands · <span fg={t.text}>ctrl+p</span> palette · <span fg={t.text}>ctrl+s</span> sessions</text>
           </box>
         )}
         {feed.map((item) => {
           if (item.kind === "queued") return (
-            <box key={item.id} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="single" borderColor="#a855f7" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
-              <text fg="#e4e4e7">{item.text}</text>
+            <box key={item.id} marginBottom={1} backgroundColor={t.panel} border={["left"]} borderStyle="single" borderColor="#a855f7" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+              <text fg={t.text}>{item.text}</text>
               <box marginTop={1} flexDirection="row" alignItems="center">
-                <text fg="#71717a">{item.sender}  </text>
+                <text fg={t.textMute}>{item.sender}  </text>
                 <box backgroundColor="#7e22ce" paddingLeft={1} paddingRight={1}><text fg="#f3e8ff"><b>QUEUED</b></text></box>
               </box>
             </box>
           );
           if (item.kind === "user") return (
             <box key={item.id} marginBottom={1} border={["left"]} borderStyle="single" borderColor="#3b82f6" paddingLeft={2} flexDirection="column">
-              <text fg="#f4f4f5">{item.text}</text>
-              <text fg="#71717a">{item.time} • ~{item.tokens} toks</text>
+              <text fg={t.focus}>{item.text}</text>
+              <text fg={t.textMute}>{item.time} • ~{item.tokens} toks</text>
             </box>
           );
           if (item.kind === "thought") {
@@ -761,12 +799,12 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
               <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
                 <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "thought" ? { ...x, collapsed: !x.collapsed } : x))}>
                   {item.statusLabel && !item.text.trim()
-                    ? <text fg="#71717a">◌ {item.statusLabel} ({durText})</text>
-                    : <text fg="#d97757">Thought: {durText} <span fg="#71717a">{item.collapsed ? "▸" : "▾"}</span></text>}
+                    ? <text fg={t.textMute}>◌ {item.statusLabel} ({durText})</text>
+                    : <text fg="#d97757">Thought: {durText} <span fg={t.textMute}>{item.collapsed ? "▸" : "▾"}</span></text>}
                 </box>
                 {!item.collapsed && item.text.trim() && (
-                  <box marginTop={1} border={["left"]} borderStyle="single" borderColor="#3f3f46" paddingLeft={2} flexDirection="column">
-                    <MarkdownBlock text={item.text.trim()} fg="#a1a1aa" />
+                  <box marginTop={1} border={["left"]} borderStyle="single" borderColor={t.borderStrong} paddingLeft={2} flexDirection="column">
+                    <MarkdownBlock text={item.text.trim()} fg={t.textDim} />
                   </box>
                 )}
               </box>
@@ -775,47 +813,47 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
           if (item.kind === "action_group") return (
             <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
               <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "action_group" ? { ...x, expanded: !x.expanded } : x))}>
-                <text fg="#71717a">{formatGroupedSummary(item.items)} {item.expanded ? "▾" : "▸"}</text>
+                <text fg={t.textMute}>{formatGroupedSummary(item.items)} {item.expanded ? "▾" : "▸"}</text>
               </box>
               {item.expanded && (
-                <box marginTop={1} border={["left"]} borderStyle="single" borderColor="#27272a" paddingLeft={2} flexDirection="column">
-                  {item.items.map((sub) => <text key={sub.id} fg="#71717a">• {sub.label} ({sub.durationSec}s){sub.detail ? `: ${sub.detail.length > 120 ? sub.detail.slice(0, 120) + "…" : sub.detail}` : ""}</text>)}
+                <box marginTop={1} border={["left"]} borderStyle="single" borderColor={t.border} paddingLeft={2} flexDirection="column">
+                  {item.items.map((sub) => <text key={sub.id} fg={t.textMute}>• {sub.label} ({sub.durationSec}s){sub.detail ? `: ${sub.detail.length > 120 ? sub.detail.slice(0, 120) + "…" : sub.detail}` : ""}</text>)}
                 </box>
               )}
             </box>
           );
           if (item.kind === "patch_card") return (
-            <box key={item.id} id={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} backgroundColor={t.panel} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box marginBottom={1} onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "patch_card" ? { ...x, expanded: !x.expanded } : x))}>
-                <text fg="#a1a1aa">{item.status ? <span fg={item.status.startsWith("✗") ? "#f87171" : "#f59e0b"}><b>{item.status}</b></span> : "← Patched"} <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
+                <text fg={t.textDim}>{item.status ? <span fg={item.status.startsWith("✗") ? "#f87171" : "#f59e0b"}><b>{item.status}</b></span> : "← Patched"} <span fg={t.text}><b>{item.filePath}</b></span> <span fg={t.textMute}>{item.expanded ? "▾" : "▸"}</span></text>
               </box>
               {item.expanded && item.lines.map((ln, idx) => (
-                <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : "#16161a"} flexDirection="row">
-                  <text fg={ln.sign === "-" ? "#f87171" : ln.sign === "+" ? "#4ade80" : "#71717a"}>{ln.num} {ln.sign} </text>
-                  <text fg={ln.sign === "-" ? "#fca5a5" : ln.sign === "+" ? "#86efac" : "#d4d4d8"}>{ln.text}</text>
+                <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : t.panel} flexDirection="row">
+                  <text fg={ln.sign === "-" ? "#f87171" : ln.sign === "+" ? "#4ade80" : t.textMute}>{ln.num} {ln.sign} </text>
+                  <text fg={ln.sign === "-" ? "#fca5a5" : ln.sign === "+" ? "#86efac" : t.textSoft}>{ln.text}</text>
                 </box>
               ))}
             </box>
           );
           if (item.kind === "cmd_card") return (
-            <box key={item.id} id={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} backgroundColor={t.panel} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "cmd_card" ? { ...x, expanded: !x.expanded } : x))}>
-                <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
+                <text><span fg={t.textMute}>⋮ </span><span fg={t.text}><b>{item.command}</b></span> <span fg={t.textMute}>{item.expanded ? "▾" : "▸"}</span></text>
               </box>
               {item.expanded && (
                 <box marginTop={1} flexDirection="column">
                   {item.output.trim()
-                    ? item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)
-                    : <text fg="#71717a">(no output)</text>}
-                  {item.output.trim() && item.output.split("\n").length > 14 && <text fg="#71717a">… +{item.output.split("\n").length - 14} more lines</text>}
+                    ? item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg={t.textDim}>{oLine}</text>)
+                    : <text fg={t.textMute}>(no output)</text>}
+                  {item.output.trim() && item.output.split("\n").length > 14 && <text fg={t.textMute}>… +{item.output.split("\n").length - 14} more lines</text>}
                 </box>
               )}
             </box>
           );
           return (
             <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
-              <MarkdownBlock text={item.text} fg="#f4f4f5" />
-              {!item.streaming && <text marginTop={1}><span fg="#3b82f6">▣</span> <span fg="#e4e4e7"><b>{activePerm.label}</b></span> <span fg="#71717a">· {cfg.modelDisplayName} · {item.durationSec}s</span></text>}
+              <MarkdownBlock text={item.text} fg={t.focus} />
+              {!item.streaming && <text marginTop={1}><span fg="#3b82f6">▣</span> <span fg={t.text}><b>{activePerm.label}</b></span> <span fg={t.textMute}>· {cfg.modelDisplayName} · {item.durationSec}s</span></text>}
             </box>
           );
         })}
@@ -823,56 +861,56 @@ export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup
 
       {busy && (
         <box height={1} flexShrink={0} marginLeft={2} marginRight={2} flexDirection="row" alignItems="center" onMouseDown={stopGeneration}>
-          <text>{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span key={i} fg={Math.abs(i - (tick % 8)) === 0 ? "#60a5fa" : Math.abs(i - (tick % 8)) === 1 ? "#3b82f6" : "#71717a"}>·</span>)}<span fg="#e4e4e7">  <b>esc</b></span><span fg="#71717a"> interrupt</span></text>
+          <text>{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span key={i} fg={Math.abs(i - (tick % 8)) === 0 ? "#60a5fa" : Math.abs(i - (tick % 8)) === 1 ? "#3b82f6" : t.textMute}>·</span>)}<span fg={t.text}>  <b>esc</b></span><span fg={t.textMute}> interrupt</span></text>
         </box>
       )}
       {filteredSlash.length > 0 && (
-        <box position="absolute" bottom={7} left={2} right={2} backgroundColor="#16161a" border={["left"]} borderStyle="heavy" borderColor="#3b82f6" paddingTop={1} paddingBottom={1} flexDirection="column" zIndex={45}>
+        <box position="absolute" bottom={7} left={2} right={2} backgroundColor={t.panel} border={["left"]} borderStyle="heavy" borderColor="#3b82f6" paddingTop={1} paddingBottom={1} flexDirection="column" zIndex={45}>
           {filteredSlash.map((item, idx) => (
-            <box key={item.cmd} height={1} paddingLeft={2} paddingRight={2} backgroundColor={idx === slashIdx ? "#27272a" : "#16161a"} flexDirection="row" onMouseDown={() => { setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); item.run(); }}>
-              <box width={22}><text fg="#f4f4f5"><b>{item.cmd}</b></text></box>
-              <text fg={idx === slashIdx ? "#e4e4e7" : "#71717a"}>{item.desc}</text>
+            <box key={item.cmd} height={1} paddingLeft={2} paddingRight={2} backgroundColor={idx === slashIdx ? t.border : t.panel} flexDirection="row" onMouseDown={() => { setSlashQuery(""); setSlashIdx(0); setInputKey((k) => k + 1); item.run(); }}>
+              <box width={22}><text fg={t.focus}><b>{item.cmd}</b></text></box>
+              <text fg={idx === slashIdx ? t.text : t.textMute}>{item.desc}</text>
             </box>
           ))}
         </box>
       )}
       {pendingApproval && (
-        <box marginLeft={2} marginRight={2} marginBottom={1} backgroundColor="#16161a" border={["left"]} borderStyle="heavy" borderColor="#f59e0b" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+        <box marginLeft={2} marginRight={2} marginBottom={1} backgroundColor={t.panel} border={["left"]} borderStyle="heavy" borderColor="#f59e0b" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
           <text fg="#f59e0b"><b>△ Permission required</b></text>
-          <text fg="#e4e4e7" marginTop={1} marginBottom={1}>$ {pendingApproval.detail || pendingApproval.title}</text>
+          <text fg={t.text} marginTop={1} marginBottom={1}>$ {pendingApproval.detail || pendingApproval.title}</text>
           <box height={1} flexDirection="row" justifyContent="space-between" alignItems="center">
             <box flexDirection="row" alignItems="center">
-              <box backgroundColor={permChoiceIdx === 0 ? "#1e3a5f" : "#16161a"} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
-                <text fg={permChoiceIdx === 0 ? "#60a5fa" : "#e4e4e7"}><b>Allow once</b></text>
+              <box backgroundColor={permChoiceIdx === 0 ? "#1e3a5f" : t.panel} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
+                <text fg={permChoiceIdx === 0 ? "#60a5fa" : t.text}><b>Allow once</b></text>
               </box>
-              <box backgroundColor={permChoiceIdx === 1 ? "#1e3a5f" : "#16161a"} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { setPerm("full"); const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
-                <text fg={permChoiceIdx === 1 ? "#60a5fa" : "#e4e4e7"}>Always allow</text>
+              <box backgroundColor={permChoiceIdx === 1 ? "#1e3a5f" : t.panel} paddingLeft={1} paddingRight={1} marginRight={2} onMouseDown={() => { setPerm("full"); const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(true); }}>
+                <text fg={permChoiceIdx === 1 ? "#60a5fa" : t.text}>Always allow</text>
               </box>
-              <box backgroundColor={permChoiceIdx === 2 ? "#3f1d1d" : "#16161a"} paddingLeft={1} paddingRight={1} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(false); }}>
-                <text fg={permChoiceIdx === 2 ? "#f87171" : "#e4e4e7"}>Reject</text>
+              <box backgroundColor={permChoiceIdx === 2 ? "#3f1d1d" : t.panel} paddingLeft={1} paddingRight={1} onMouseDown={() => { const r = pendingApproval.resolve; setPendingApproval(null); setPermChoiceIdx(0); r(false); }}>
+                <text fg={permChoiceIdx === 2 ? "#f87171" : t.text}>Reject</text>
               </box>
             </box>
-            <text><span fg="#e4e4e7"><b>ctrl+f</b></span><span fg="#71717a"> full</span></text>
+            <text><span fg={t.text}><b>ctrl+f</b></span><span fg={t.textMute}> full</span></text>
           </box>
         </box>
       )}
 
       <box height={6} flexShrink={0} marginLeft={2} marginRight={2} marginBottom={1} flexDirection="column">
-        <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="heavy" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
+        <box height={5} flexShrink={0} backgroundColor={t.input} border={["left"]} borderStyle="heavy" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
           <box height={1} flexDirection="row" alignItems="center">
             <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !showFind && !showModels && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
           </box>
           <box height={1} flexDirection="row" alignItems="center">
             <box onMouseDown={() => setPermOpen((v) => !v)}><text fg="#3b82f6"><b>{activePerm.label}</b></text></box>
-            <text fg="#71717a"> · </text>
-            <text fg="#f4f4f5"><b>{cfg.modelDisplayName}</b></text>
-            <text fg="#71717a"> {server.engineLabel} · </text>
-            <box onMouseDown={() => setThinking((v) => !v)}><text fg={thinking ? "#f59e0b" : "#71717a"}><b>{thinking ? "thinking" : "fast"}</b></text></box>
+            <text fg={t.textMute}> · </text>
+            <text fg={t.focus}><b>{cfg.modelDisplayName}</b></text>
+            <text fg={t.textMute}> {server.engineLabel} · </text>
+            <box onMouseDown={() => setThinking((v) => !v)}><text fg={thinking ? "#f59e0b" : t.textMute}><b>{thinking ? "thinking" : "fast"}</b></text></box>
           </box>
         </box>
         <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-          <text fg={sandboxOn ? "#38bdf8" : "#71717a"}>{sandboxOn ? `sandbox: ${sandboxPath}` : "sandbox: off (full access)"}</text>
-          <text><span fg="#71717a">{(ctxUsed / 1000).toFixed(1)}K ({Math.min(100, Math.round((ctxUsed / Math.max(1, effectiveCtx)) * 100))}%)   </span><span fg="#e4e4e7"><b>ctrl+p</b></span><span fg="#71717a"> commands</span></text>
+          <text fg={sandboxOn ? "#38bdf8" : t.textMute}>{sandboxOn ? `sandbox: ${sandboxPath}` : "sandbox: off (full access)"}</text>
+          <text><span fg={t.textMute}>{(ctxUsed / 1000).toFixed(1)}K ({Math.min(100, Math.round((ctxUsed / Math.max(1, effectiveCtx)) * 100))}%)   </span><span fg={t.text}><b>ctrl+p</b></span><span fg={t.textMute}> commands</span></text>
         </box>
       </box>
     </box>

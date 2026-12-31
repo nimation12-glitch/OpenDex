@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useKeyboard } from "@opentui/react";
+import { getTheme } from "./theme";
 
 export interface PaletteCommand {
   id: string;
@@ -15,6 +16,7 @@ interface PaletteProps {
 }
 
 export function CommandPaletteModal({ commands, onClose }: PaletteProps) {
+  const t = getTheme();
   const [query, setQuery] = useState("");
   const [selIdx, setSelIdx] = useState(0);
 
@@ -44,10 +46,10 @@ export function CommandPaletteModal({ commands, onClose }: PaletteProps) {
       left={8}
       right={8}
       bottom={5}
-      backgroundColor="#18181b"
+      backgroundColor={t.modal}
       border
       borderStyle="rounded"
-      borderColor="#27272a"
+      borderColor={t.border}
       paddingTop={1}
       paddingBottom={1}
       paddingLeft={2}
@@ -56,8 +58,8 @@ export function CommandPaletteModal({ commands, onClose }: PaletteProps) {
       zIndex={70}
     >
       <box height={1} flexDirection="row" justifyContent="space-between" marginBottom={1}>
-        <text fg="#f4f4f5"><b>Commands</b></text>
-        <text fg="#71717a">esc</text>
+        <text fg={t.focus}><b>Commands</b></text>
+        <text fg={t.textMute}>esc</text>
       </box>
       <box height={1} marginBottom={1}>
         <input focused flexGrow={1} placeholder="Search" onInput={(v: string) => { setQuery(v); setSelIdx(0); }} />
@@ -79,13 +81,13 @@ export function CommandPaletteModal({ commands, onClose }: PaletteProps) {
                     height={1}
                     paddingLeft={1}
                     paddingRight={1}
-                    backgroundColor={active ? "#1e3a5f" : "#18181b"}
+                    backgroundColor={active ? "#1e3a5f" : t.modal}
                     flexDirection="row"
                     justifyContent="space-between"
                     onMouseDown={() => { onClose(); cmd.action(); }}
                   >
-                    <text fg={active ? "#f4f4f5" : "#e4e4e7"}>{active ? <b>{cmd.label}</b> : cmd.label}</text>
-                    <text fg={active ? "#93c5fd" : "#71717a"}>{cmd.shortcut || ""}</text>
+                    <text fg={active ? t.focus : t.text}>{active ? <b>{cmd.label}</b> : cmd.label}</text>
+                    <text fg={active ? "#93c5fd" : t.textMute}>{cmd.shortcut || ""}</text>
                   </box>
                 );
               })}

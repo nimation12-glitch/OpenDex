@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useKeyboard } from "@opentui/react";
+import { getTheme } from "./theme";
 
 export interface FindMatch {
   entryId: string;
@@ -26,6 +27,7 @@ const KIND_GLYPH: Record<FindMatch["kind"], string> = {
 };
 
 export function FindModal({ onSearch, onSelect, onClose }: FindModalProps) {
+  const t = getTheme();
   const [query, setQuery] = useState("");
   const [selIdx, setSelIdx] = useState(0);
   const matches = onSearch(query);
@@ -39,23 +41,23 @@ export function FindModal({ onSearch, onSelect, onClose }: FindModalProps) {
   });
 
   return (
-    <box position="absolute" top={2} left={8} right={8} bottom={5} backgroundColor="#18181b" border borderStyle="rounded" borderColor="#27272a" padding={1} paddingLeft={2} paddingRight={2} flexDirection="column" zIndex={70}>
+    <box position="absolute" top={2} left={8} right={8} bottom={5} backgroundColor={t.modal} border borderStyle="rounded" borderColor={t.border} padding={1} paddingLeft={2} paddingRight={2} flexDirection="column" zIndex={70}>
       <box height={1} flexDirection="row" justifyContent="space-between" marginBottom={1}>
-        <text fg="#f4f4f5"><b>Find in feed</b> <span fg="#71717a">{query.trim() ? (matches.length > 0 ? `${matches.length} match${matches.length === 1 ? "" : "es"}` : "no matches") : "output included"}</span></text>
-        <text fg="#71717a">esc · enter jumps to entry</text>
+        <text fg={t.focus}><b>Find in feed</b> <span fg={t.textMute}>{query.trim() ? (matches.length > 0 ? `${matches.length} match${matches.length === 1 ? "" : "es"}` : "no matches") : "output included"}</span></text>
+        <text fg={t.textMute}>esc · enter jumps to entry</text>
       </box>
       <box height={1} marginBottom={1}>
         <input focused flexGrow={1} placeholder="Search messages, tool output, patches..." onInput={(v: string) => { setQuery(v); setSelIdx(0); }} />
       </box>
       <scrollbox flexGrow={1}>
         {matches.length === 0 ? (
-          <box height={1}><text fg="#71717a">{query.trim() ? "No matches in this feed." : "Type to search across the whole feed."}</text></box>
+          <box height={1}><text fg={t.textMute}>{query.trim() ? "No matches in this feed." : "Type to search across the whole feed."}</text></box>
         ) : matches.map((m, i) => {
           const active = i === selIdx;
           return (
-            <box key={`${m.entryId}-${i}`} height={1} paddingLeft={1} paddingRight={1} backgroundColor={active ? "#1e3a5f" : "#18181b"} flexDirection="row" onMouseDown={() => { onClose(); onSelect(m.entryId); }}>
-              <box width={7} flexShrink={0}><text fg={active ? "#93c5fd" : "#71717a"}>{KIND_GLYPH[m.kind]}</text></box>
-              <text fg={active ? "#f4f4f5" : "#e4e4e7"}>{m.before}<span fg="#93c5fd"><b>{m.hit}</b></span>{m.after}</text>
+            <box key={`${m.entryId}-${i}`} height={1} paddingLeft={1} paddingRight={1} backgroundColor={active ? "#1e3a5f" : t.modal} flexDirection="row" onMouseDown={() => { onClose(); onSelect(m.entryId); }}>
+              <box width={7} flexShrink={0}><text fg={active ? "#93c5fd" : t.textMute}>{KIND_GLYPH[m.kind]}</text></box>
+              <text fg={active ? t.focus : t.text}>{m.before}<span fg="#93c5fd"><b>{m.hit}</b></span>{m.after}</text>
             </box>
           );
         })}
