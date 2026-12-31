@@ -3,12 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
+import type { ScrollBoxRenderable } from "@opentui/core";
 import { AppConfig, PermissionMode, getCpuModelName } from "./config";
 import { UniversalModelServer } from "./server";
 import { TOOLS_SCHEMA, AgentToolRuntime, safeParseArgs } from "./tools";
 import { SessionManager, SavedSession } from "./session_manager";
 import { CommandPaletteModal } from "./command_palette";
 import { SessionSwitcherModal } from "./session_modal";
+import { FindModal, type FindMatch } from "./find_modal";
 
 interface Props { cfg: AppConfig; server: UniversalModelServer; onOpenSetup: () => void; }
 type ToolItem = { id: string; category: "cmd" | "read" | "search" | "other"; label: string; detail: string; durationSec: number; };
@@ -108,6 +110,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
   const [feed, setFeed] = useState<FeedEntry[]>([]);
   const [showSessions, setShowSessions] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showFind, setShowFind] = useState(false);
   const [sessionTitle, setSessionTitle] = useState("New session");
   const [savedSessions, setSavedSessions] = useState<SavedSession[]>([]);
   const [slashQuery, setSlashQuery] = useState("");
@@ -126,6 +129,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
   const toolRuntimeRef = useRef(new AgentToolRuntime(cfg));
   const buildSystemPrompt = (notes = "") => toolRuntimeRef.current.getSystemPrompt(notes);
   const messagesRef = useRef<any[]>([buildSystemPrompt("")]);
+  const feedScrollRef = useRef<ScrollBoxRenderable | null>(null);
 
   // Background-task completions arrive as queued prompts. The handler only
   // closes over stable refs, so it is assigned once in the mount effect.
@@ -270,6 +274,46 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       setFeed((f) => [...f, { id: `${Date.now()}-exe`, kind: "action_group", expanded: true, items: [{ id: "ex1", category: "other", label: `Export failed: ${e?.message || e}`, detail: "", durationSec: 0 }] }]);
     }
   };
+  // /find: pure extraction over the feed — full (unclipped) tool output is
+  // searchable, matches carry before/hit/after for in-row highlighting.
+  const searchFeed = (q: string): FindMatch[] => {
+    const query = q.trim().toLowerCase();
+    if (!query) return [];
+    const out: FindMatch[] = [];
+    const push = (entryId: string, kind: FindMatch["kind"], hay: string) => {
+      if (out.length >= 50) return;
+      const idx = hay.toLowerCase().indexOf(query);
+      if (idx === -1) return;
+      const start = Math.max(0, idx - 24);
+      const end = Math.min(hay.length, idx + query.length + 40);
+      out.push({
+        entryId, kind,
+        before: `${start > 0 ? "…" : ""}${hay.slice(start, idx)}`.replace(/\s+/g, " "),
+        hit: hay.slice(idx, idx + query.length),
+        after: `${hay.slice(idx + query.length, end)}${end < hay.length ? "…" : ""}`.replace(/\s+/g, " ")
+      });
+    };
+    for (const item of feed) {
+      if (item.kind === "user" || item.kind === "queued") push(item.id, item.kind, item.text);
+      else if (item.kind === "thought") { if (item.text) push(item.id, "thought", item.text); if (item.statusLabel) push(item.id, "thought", item.statusLabel); }
+      else if (item.kind === "prose") push(item.id, "prose", item.text);
+      else if (item.kind === "action_group") { for (const it of item.items) push(item.id, "action_group", `${it.label} ${it.detail}`); }
+      else if (item.kind === "patch_card") push(item.id, "patch_card", `${item.filePath} ${item.lines.map((l) => l.text).join("\n")}`);
+      else if (item.kind === "cmd_card") push(item.id, "cmd_card", `${item.command}\n${item.output}`);
+    }
+    return out;
+  };
+  // Jump = expand the target (matches are searchable inside collapsed
+  // cards), then scroll it into view once layout settles.
+  const jumpToFeedEntry = (entryId: string) => {
+    setFeed((f) => f.map((x): FeedEntry => {
+      if (x.id !== entryId) return x;
+      if (x.kind === "thought") return { ...x, collapsed: false };
+      if (x.kind === "patch_card" || x.kind === "cmd_card" || x.kind === "action_group") return { ...x, expanded: true };
+      return x;
+    }));
+    setTimeout(() => { feedScrollRef.current?.scrollChildIntoView(entryId, { align: "nearest", inset: 1 }); }, 30);
+  };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -316,6 +360,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     { cmd: "/copy", desc: "Copy last assistant message", run: () => { const last = [...messagesRef.current].reverse().find((m) => m.role === "assistant" && m.content); if (!last) return; const txt = String(last.content); const p = process.platform === "darwin" ? Bun.spawn(["pbcopy"], { stdin: "pipe" }) : process.platform === "win32" ? Bun.spawn(["clip"], { stdin: "pipe" }) : Bun.spawn(["sh", "-c", "command -v wl-copy >/dev/null && wl-copy || xclip -selection clipboard"], { stdin: "pipe" }); p.stdin.write(txt); p.stdin.end(); } },
     { cmd: "/prompt", desc: "Show ~/.opendex/system_prompt.md path & reload", run: () => { messagesRef.current[0] = buildSystemPrompt(toolRuntimeRef.current.sessionNotes); setFeed((f) => [...f, { id: `${Date.now()}-pr`, kind: "action_group", expanded: true, items: [{ id: "pr1", category: "other", label: `Reloaded safeguards from ${cfg.opendexDir}/system_prompt.md`, detail: String(messagesRef.current[0]?.content || "").slice(0, 240), durationSec: 0 }] }]); } },
     { cmd: "/delete-session", desc: "Delete current session", run: () => deleteSessionById(sessionIdRef.current) },
+    { cmd: "/find", desc: "Find in feed (ctrl+f)", run: () => setShowFind(true) },
     { cmd: "/fork", desc: "Fork session", run: forkSession },
     { cmd: "/mode", desc: "Cycle permission mode", run: () => setPermOpen(true) },
     { cmd: "/model", desc: "Add or switch AI model (CLI setup)", run: onOpenSetup },
@@ -350,6 +395,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       if (filteredSlash.length > 0) { setSlashQuery(""); setInputKey((k) => k + 1); return; }
       if (showPalette) { setShowPalette(false); return; }
       if (showSessions) { setShowSessions(false); return; }
+      if (showFind) { setShowFind(false); return; }
       if (permOpen) { setPermOpen(false); return; }
       if (isBusyRef.current) { stopGeneration(); return; }
     }
@@ -361,6 +407,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (key.ctrl && key.name === "k") { runCompact(); return; }
     if (key.ctrl && key.name === "s") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions((v) => !v); return; }
     if (key.ctrl && key.name === "p") { setShowPalette((v) => !v); return; }
+    if (key.ctrl && key.name === "f") { setShowFind((v) => !v); return; }
     if (key.ctrl && key.name === "n") { startNewSession(); return; }
   });
 
@@ -401,6 +448,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (text === "/new" || text === "/clear") { startNewSession(); return; }
     if (text === "/delete-session") { deleteSessionById(sessionIdRef.current); return; }
     if (text === "/fork") { forkSession(); return; }
+    if (text === "/find") { setShowFind(true); return; }
     if (text === "/undo") { undoLastTurn(); return; }
     if (text === "/retry") { retryLastTurn(); return; }
     if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
@@ -579,6 +627,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "nw", section: "Suggested", label: "New session", shortcut: "ctrl+n", action: startNewSession },
           { id: "md", section: "Suggested", label: "Cycle permission mode", shortcut: "click pill", action: () => setPermOpen(true) },
           { id: "md2", section: "Suggested", label: "Add / switch AI model", shortcut: "/model", action: onOpenSetup },
+          { id: "fd", section: "Suggested", label: "Find in feed", shortcut: "ctrl+f", action: () => setShowFind(true) },
           { id: "sb2", section: "Suggested", label: sandboxOn ? "Disable sandbox (full computer access)" : "Enable workspace sandbox", shortcut: "/sandbox", action: () => applySandbox(!sandboxOn) },
           { id: "th", section: "Session", label: `Toggle thinking (${thinking ? "on" : "off"})`, shortcut: "ctrl+t", action: () => setThinking((v) => !v) },
           { id: "fk", section: "Session", label: "Fork session", action: forkSession },
@@ -591,6 +640,9 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "qt", section: "Session", label: "Quit & stop server", shortcut: "ctrl+q", action: shutdownAll }
         ]} />
       )}
+      {showFind && (
+        <FindModal onSearch={searchFeed} onSelect={jumpToFeedEntry} onClose={() => setShowFind(false)} />
+      )}
 
       {permOpen && (
         <box position="absolute" bottom={7} left={2} width={64} backgroundColor="#18181b" border borderStyle="rounded" borderColor="#3f3f46" padding={1} flexDirection="column" zIndex={40}>
@@ -602,7 +654,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
         </box>
       )}
 
-      <scrollbox flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} stickyScroll stickyStart="bottom">
+      <scrollbox ref={feedScrollRef} flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} stickyScroll stickyStart="bottom">
         {feed.length === 0 && (
           <box flexDirection="column" paddingLeft={1} paddingTop={2} paddingBottom={1}>
             <text fg="#e4e4e7"><b>{cfg.modelDisplayName}</b></text>
@@ -628,7 +680,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           if (item.kind === "thought") {
             const durText = item.durationSec < 1 ? `${Math.max(6, Math.round(item.durationSec * 1000))}ms` : `${item.durationSec}s`;
             return (
-              <box key={item.id} marginBottom={1} flexDirection="column">
+              <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
                 <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "thought" ? { ...x, collapsed: !x.collapsed } : x))}>
                   {item.statusLabel && !item.text.trim()
                     ? <text fg="#71717a">◌ {item.statusLabel} ({durText})</text>
@@ -643,7 +695,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             );
           }
           if (item.kind === "action_group") return (
-            <box key={item.id} marginBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
               <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "action_group" ? { ...x, expanded: !x.expanded } : x))}>
                 <text fg="#71717a">{formatGroupedSummary(item.items)} {item.expanded ? "▾" : "▸"}</text>
               </box>
@@ -655,7 +707,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             </box>
           );
           if (item.kind === "patch_card") return (
-            <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box marginBottom={1} onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "patch_card" ? { ...x, expanded: !x.expanded } : x))}>
                 <text fg="#a1a1aa">← Patched <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
@@ -668,7 +720,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             </box>
           );
           if (item.kind === "cmd_card") return (
-            <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "cmd_card" ? { ...x, expanded: !x.expanded } : x))}>
                 <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
@@ -683,7 +735,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             </box>
           );
           return (
-            <box key={item.id} marginBottom={1} flexDirection="column">
+            <box key={item.id} id={item.id} marginBottom={1} flexDirection="column">
               <MarkdownBlock text={item.text} fg="#f4f4f5" />
               {!item.streaming && <text marginTop={1}><span fg="#3b82f6">▣</span> <span fg="#e4e4e7"><b>{activePerm.label}</b></span> <span fg="#71717a">· {cfg.modelDisplayName} · {item.durationSec}s</span></text>}
             </box>
@@ -730,7 +782,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       <box height={6} flexShrink={0} marginLeft={2} marginRight={2} marginBottom={1} flexDirection="column">
         <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="heavy" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
           <box height={1} flexDirection="row" alignItems="center">
-            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
+            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !showFind && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
           </box>
           <box height={1} flexDirection="row" alignItems="center">
             <box onMouseDown={() => setPermOpen((v) => !v)}><text fg="#3b82f6"><b>{activePerm.label}</b></text></box>
