@@ -4,13 +4,14 @@ import path from "node:path";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
 import type { ScrollBoxRenderable } from "@opentui/core";
-import { AppConfig, PermissionMode, getCpuModelName } from "./config";
+import { AppConfig, PermissionMode, getCpuModelName, loadModels, activateModelProfile, type ModelProfile } from "./config";
 import { UniversalModelServer } from "./server";
 import { TOOLS_SCHEMA, AgentToolRuntime, safeParseArgs } from "./tools";
 import { SessionManager, SavedSession } from "./session_manager";
 import { CommandPaletteModal } from "./command_palette";
 import { SessionSwitcherModal } from "./session_modal";
 import { FindModal, type FindMatch } from "./find_modal";
+import { ModelSwitcherModal } from "./model_modal";
 
 interface Props { cfg: AppConfig; server: UniversalModelServer; onOpenSetup: () => void; }
 type ToolItem = { id: string; category: "cmd" | "read" | "search" | "other"; label: string; detail: string; durationSec: number; };
@@ -93,8 +94,15 @@ function MarkdownBlock({ text, fg = "#f4f4f5" }: { text: string; fg?: string }) 
   );
 }
 
-export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
+export function OpenDexTUI({ cfg: initialCfg, server: initialServer, onOpenSetup }: Props) {
   const renderer = useRenderer();
+  // cfg/server become state so a model switch can replace them in place;
+  // every closure below rebinds on re-render, submitRef carries the latest
+  // handleSubmit to queue drains.
+  const [cfg, setCfg] = useState(initialCfg);
+  const [server, setServer] = useState(initialServer);
+  const [showModels, setShowModels] = useState(false);
+  const [modelProfiles, setModelProfiles] = useState<ModelProfile[]>([]);
   const [perm, setPerm] = useState<PermissionMode>(cfg.defaultPermission);
   const [permOpen, setPermOpen] = useState(false);
   const [thinking, setThinking] = useState(Boolean(cfg.enableThinkingByDefault));
@@ -314,6 +322,45 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     }));
     setTimeout(() => { feedScrollRef.current?.scrollChildIntoView(entryId, { align: "nearest", inset: 1 }); }, 30);
   };
+  const openModelSwitcher = () => { setModelProfiles(loadModels()); setShowModels(true); };
+  // Hot model switch: persist the profile, retire the old server process,
+  // and boot a fresh UniversalModelServer - no TUI restart, session kept.
+  const switchModelProfile = async (m: ModelProfile) => {
+    if (isBusyRef.current || !serverReady) {
+      setFeed((f) => [...f, { id: `${Date.now()}-mw`, kind: "action_group", expanded: false, items: [{ id: "mw1", category: "other", label: serverReady ? "Model switch unavailable while a turn is running — ESC first." : "Still booting the current model — wait for Ready.", detail: "", durationSec: 0 }] }]);
+      return;
+    }
+    isBusyRef.current = true; setBusy(true);
+    try {
+      const newCfg = activateModelProfile(cfg, m);
+      setCfg(newCfg);
+      // Mirror what a full restart would build: fresh cfg on the runtime,
+      // sandbox state re-applied from the profile.
+      toolRuntimeRef.current.cfg = newCfg;
+      toolRuntimeRef.current.setSandbox(newCfg.sandboxEnabled, newCfg.sandboxDir);
+      setSandboxOn(newCfg.sandboxEnabled);
+      setSandboxPath(newCfg.sandboxDir);
+      try { server.stop(); } catch {}
+      // Wait for the old listener to actually go away so the new server's
+      // health probe cannot attach to the dying process.
+      for (let i = 0; i < 20; i++) { if (!(await server.isHealthy())) break; await Bun.sleep(100); }
+      const next = new UniversalModelServer(newCfg);
+      setServer(next);
+      setServerReady(false); setBootText(`Switching to ${m.name}...`);
+      await next.start((msg: string) => setBootText(msg));
+      setServerReady(true);
+      setFeed((f) => [...f, { id: `${Date.now()}-ms`, kind: "action_group", expanded: true, items: [{ id: "ms1", category: "other", label: `Switched model → ${m.name}`, detail: `${m.backendRuntime} · ${m.checkpointFormat} · ctx ${m.contextSize} · gpu-layers ${m.gpuLayers}`, durationSec: 0 }] }]);
+    } catch (e: any) {
+      setBootText(`Error: ${e?.message || e}`);
+      setFeed((f) => [...f, { id: `${Date.now()}-mse`, kind: "action_group", expanded: true, items: [{ id: "mse1", category: "other", label: `Model switch failed: ${e?.message || e}`, detail: "Run /setup to reconfigure.", durationSec: 0 }] }]);
+    } finally {
+      isBusyRef.current = false; setBusy(false);
+      if (!stopRequestedRef.current && promptQueueRef.current.length > 0 && submitRef.current) {
+        const nextItem = promptQueueRef.current.shift()!;
+        setTimeout(() => submitRef.current?.(nextItem.text, nextItem.id), 40);
+      }
+    }
+  };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -363,7 +410,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     { cmd: "/find", desc: "Find in feed (ctrl+f)", run: () => setShowFind(true) },
     { cmd: "/fork", desc: "Fork session", run: forkSession },
     { cmd: "/mode", desc: "Cycle permission mode", run: () => setPermOpen(true) },
-    { cmd: "/model", desc: "Add or switch AI model (CLI setup)", run: onOpenSetup },
+    { cmd: "/model", desc: "Add or switch AI model", run: openModelSwitcher },
     { cmd: "/sandbox", desc: "Set sandbox dir (/sandbox <DIR> or /sandbox off)", run: () => applySandbox(!sandboxOn) },
     { cmd: "/new", desc: "Start new session", run: startNewSession },
     { cmd: "/sessions", desc: "Switch session", run: () => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); } },
@@ -396,6 +443,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       if (showPalette) { setShowPalette(false); return; }
       if (showSessions) { setShowSessions(false); return; }
       if (showFind) { setShowFind(false); return; }
+      if (showModels) { setShowModels(false); return; }
       if (permOpen) { setPermOpen(false); return; }
       if (isBusyRef.current) { stopGeneration(); return; }
     }
@@ -434,7 +482,8 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     }
     setInputKey((k) => k + 1);
     if (text === "/exit" || text === "/quit") { shutdownAll(); return; }
-    if (text === "/model" || text === "/setup") { onOpenSetup(); return; }
+    if (text === "/model") { openModelSwitcher(); return; }
+    if (text === "/setup") { onOpenSetup(); return; }
     if (text === "/sandbox" || text.startsWith("/sandbox ")) {
       const arg = text.slice(8).trim();
       if (!arg) applySandbox(!sandboxOn);
@@ -652,7 +701,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "sw", section: "Suggested", label: "Switch session", shortcut: "ctrl+s", action: () => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); } },
           { id: "nw", section: "Suggested", label: "New session", shortcut: "ctrl+n", action: startNewSession },
           { id: "md", section: "Suggested", label: "Cycle permission mode", shortcut: "click pill", action: () => setPermOpen(true) },
-          { id: "md2", section: "Suggested", label: "Add / switch AI model", shortcut: "/model", action: onOpenSetup },
+          { id: "md2", section: "Suggested", label: "Add / switch AI model", shortcut: "/model", action: openModelSwitcher },
           { id: "fd", section: "Suggested", label: "Find in feed", shortcut: "ctrl+f", action: () => setShowFind(true) },
           { id: "sb2", section: "Suggested", label: sandboxOn ? "Disable sandbox (full computer access)" : "Enable workspace sandbox", shortcut: "/sandbox", action: () => applySandbox(!sandboxOn) },
           { id: "th", section: "Session", label: `Toggle thinking (${thinking ? "on" : "off"})`, shortcut: "ctrl+t", action: () => setThinking((v) => !v) },
@@ -668,6 +717,9 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       )}
       {showFind && (
         <FindModal onSearch={searchFeed} onSelect={jumpToFeedEntry} onClose={() => setShowFind(false)} />
+      )}
+      {showModels && (
+        <ModelSwitcherModal profiles={modelProfiles} activeId={cfg.activeModelId} onSelect={switchModelProfile} onAddNew={() => { setShowModels(false); onOpenSetup(); }} onClose={() => setShowModels(false)} />
       )}
 
       {permOpen && (
@@ -808,7 +860,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       <box height={6} flexShrink={0} marginLeft={2} marginRight={2} marginBottom={1} flexDirection="column">
         <box height={5} flexShrink={0} backgroundColor="#1a1a1e" border={["left"]} borderStyle="heavy" borderColor={busy ? "#f59e0b" : "#3b82f6"} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column" justifyContent="space-between">
           <box height={1} flexDirection="row" alignItems="center">
-            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !showFind && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
+            <input key={inputKey} flexGrow={1} focused={!permOpen && !showSessions && !showPalette && !showFind && !showModels && !pendingApproval} placeholder={busy ? "Queue another prompt while OpenDex works..." : 'Ask anything... "Fix broken tests"'} onInput={(v: string) => { setSlashQuery(v); setSlashIdx(0); }} onSubmit={handleSubmit} />
           </box>
           <box height={1} flexDirection="row" alignItems="center">
             <box onMouseDown={() => setPermOpen((v) => !v)}><text fg="#3b82f6"><b>{activePerm.label}</b></text></box>
