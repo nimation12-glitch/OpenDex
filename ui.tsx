@@ -1,4 +1,6 @@
 import os from "os";
+import fs from "node:fs";
+import path from "node:path";
 import React, { useEffect, useRef, useState } from "react";
 import { useKeyboard, useRenderer } from "@opentui/react";
 import { AppConfig, PermissionMode, getCpuModelName } from "./config";
@@ -240,6 +242,34 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
       }))
     }]);
   };
+  const exportSession = (rawArg: string) => {
+    const lines: string[] = [];
+    lines.push(`# ${sessionTitleRef.current}`, "", `- Exported: ${new Date().toISOString()}`, `- Model: ${cfg.modelDisplayName} (${cfg.backendRuntime})`, `- Messages: ${messagesRef.current.length}`, "", "---", "");
+    for (const m of messagesRef.current) {
+      if (m?.role === "system") continue;
+      const who = m?.role === "user" ? "User" : m?.role === "assistant" ? "OpenDex" : "Tool";
+      if (m?.role === "tool") { lines.push(`**${who}** (tool_call_id: ${m.tool_call_id || "?"})`, "", "```", String(m.content || ""), "```", ""); continue; }
+      if (Array.isArray(m?.tool_calls) && m.tool_calls.length > 0) {
+        if (m.content) lines.push(`**${who}**`, "", String(m.content));
+        for (const tc of m.tool_calls) lines.push("", `> tool \`${tc.function?.name || "?"}\` — \`${tc.function?.arguments || ""}\``);
+        lines.push("");
+        continue;
+      }
+      lines.push(`**${who}**`, "", String(m.content || ""), "");
+    }
+    const slug = (sessionTitleRef.current || "session").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).toLowerCase() || "session";
+    const arg = (rawArg || "").trim().replace(/^["']|["']$/g, "");
+    const target = arg
+      ? path.resolve(arg.endsWith(".md") ? arg : `${arg}.md`)
+      : path.join(cfg.opendexDir, "exports", `${slug}-${Date.now()}.md`);
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, lines.join("\n"), "utf8");
+      setFeed((f) => [...f, { id: `${Date.now()}-ex`, kind: "action_group", expanded: true, items: [{ id: "ex1", category: "other", label: `Exported session → ${target}`, detail: `${messagesRef.current.length} messages · ${lines.length} lines`, durationSec: 0 }] }]);
+    } catch (e: any) {
+      setFeed((f) => [...f, { id: `${Date.now()}-exe`, kind: "action_group", expanded: true, items: [{ id: "ex1", category: "other", label: `Export failed: ${e?.message || e}`, detail: "", durationSec: 0 }] }]);
+    }
+  };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -297,7 +327,8 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     { cmd: "/think", desc: "Toggle thinking mode", run: () => setThinking((v) => !v) },
     { cmd: "/undo", desc: "Undo previous message", run: undoLastTurn },
     { cmd: "/retry", desc: "Retry last prompt", run: retryLastTurn },
-    { cmd: "/exit", desc: "Quit & stop server", run: shutdownAll }
+    { cmd: "/exit", desc: "Quit & stop server", run: shutdownAll },
+    { cmd: "/export", desc: "Export session as markdown (/export <PATH>)", run: () => exportSession("") }
   ];
   const filteredSlash = slashQuery.startsWith("/") ? SLASH_COMMANDS.filter((s) => s.cmd.startsWith(slashQuery.toLowerCase()) || s.desc.toLowerCase().includes(slashQuery.slice(1).toLowerCase())) : [];
 
@@ -374,6 +405,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (text === "/retry") { retryLastTurn(); return; }
     if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
     if (text === "/tasks") { showBackgroundTasks(); return; }
+    if (text === "/export" || text.startsWith("/export ")) { exportSession(text.slice(8)); return; }
 
     stopRequestedRef.current = false; isBusyRef.current = true; setBusy(true);
     const cleanSnapshot = [...messagesRef.current];
@@ -554,6 +586,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "ts", section: "Session", label: "List background tasks", action: showBackgroundTasks },
           { id: "un", section: "Session", label: "Undo previous message", action: undoLastTurn },
           { id: "ry", section: "Session", label: "Retry last prompt", action: retryLastTurn },
+          { id: "ex", section: "Session", label: "Export session as markdown", action: () => exportSession("") },
           { id: "dl", section: "Session", label: "Delete current session", shortcut: "/delete-session", action: () => deleteSessionById(sessionIdRef.current) },
           { id: "qt", section: "Session", label: "Quit & stop server", shortcut: "ctrl+q", action: shutdownAll }
         ]} />
