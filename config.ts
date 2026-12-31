@@ -40,6 +40,7 @@ export interface AppConfig {
   batchThreads: number;
   gpuLayers: number;
   contextSize: number;
+  maxTokens: number;
   defaultPermission: PermissionMode;
   enableThinkingByDefault: boolean;
   sandboxedByDefault: boolean;
@@ -109,7 +110,7 @@ export function buildDefaultConfig(): AppConfig {
     modelsFile: MODELS_PATH, activeModelId: "", modelPath: "", modelDisplayName: "No-Model", checkpointFormat: "gguf",
     backendRuntime: "llama.cpp", brainDir: OPENDEX_DIR, sandboxDir: process.cwd(), sandboxEnabled: false,
     serverHost: "127.0.0.1", serverPort: 8080, threads: phys, batchThreads: os.cpus()?.length || phys * 2,
-    gpuLayers: 0, contextSize: 8192, defaultPermission: "semi", enableThinkingByDefault: false, sandboxedByDefault: false
+    gpuLayers: 0, contextSize: 8192, maxTokens: 2048, defaultPermission: "semi", enableThinkingByDefault: false, sandboxedByDefault: false
   };
 }
 

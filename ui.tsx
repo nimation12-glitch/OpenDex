@@ -341,7 +341,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
         const abortCtrl = new AbortController(); activeAbortRef.current = abortCtrl;
         const resp = await fetch(`${server.baseUrl}/v1/chat/completions`, {
           method: "POST", headers: { "Content-Type": "application/json" }, signal: abortCtrl.signal,
-          body: JSON.stringify({ model: cfg.modelDisplayName, messages: messagesRef.current, tools: TOOLS_SCHEMA, stream: true, max_tokens: 2048, temperature: thinking ? 1.0 : 0.6, top_p: thinking ? 0.95 : 0.8, reasoning_format: "auto", chat_template_kwargs: { enable_thinking: thinking } })
+          body: JSON.stringify({ model: cfg.modelDisplayName, messages: messagesRef.current, tools: TOOLS_SCHEMA, stream: true, max_tokens: cfg.maxTokens, temperature: thinking ? 1.0 : 0.6, top_p: thinking ? 0.95 : 0.8, reasoning_format: "auto", chat_template_kwargs: { enable_thinking: thinking } })
         });
         if (!resp.ok || !resp.body) { const eb = await resp.text().catch(() => ""); throw new Error(`HTTP ${resp.status}${eb ? `: ${eb.slice(0, 160)}` : ""}`); }
         const reader = resp.body.getReader(), decoder = new TextDecoder();
@@ -568,7 +568,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           if (item.kind === "patch_card") return (
             <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box marginBottom={1} onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "patch_card" ? { ...x, expanded: !x.expanded } : x))}>
-                <text fg="#a1a1aa">← Patched <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#52525b">{item.expanded ? "▾" : "▸"}</span></text>
+                <text fg="#a1a1aa">← Patched <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
               {item.expanded && item.lines.map((ln, idx) => (
                 <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : "#16161a"} flexDirection="row">
@@ -581,12 +581,14 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           if (item.kind === "cmd_card") return (
             <box key={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "cmd_card" ? { ...x, expanded: !x.expanded } : x))}>
-                <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#52525b">{item.expanded ? "▾" : "▸"}</span></text>
+                <text><span fg="#71717a">⋮ </span><span fg="#e4e4e7"><b>{item.command}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
-              {item.expanded && item.output && (
+              {item.expanded && (
                 <box marginTop={1} flexDirection="column">
-                  {item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)}
-                  {item.output.split("\n").length > 14 && <text fg="#52525b">… +{item.output.split("\n").length - 14} more lines</text>}
+                  {item.output.trim()
+                    ? item.output.split("\n").slice(0, 14).map((oLine, idx) => <text key={idx} fg="#a1a1aa">{oLine}</text>)
+                    : <text fg="#71717a">(no output)</text>}
+                  {item.output.trim() && item.output.split("\n").length > 14 && <text fg="#71717a">… +{item.output.split("\n").length - 14} more lines</text>}
                 </box>
               )}
             </box>
@@ -602,7 +604,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
 
       {busy && (
         <box height={1} flexShrink={0} marginLeft={2} marginRight={2} flexDirection="row" alignItems="center" onMouseDown={stopGeneration}>
-          <text>{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span key={i} fg={Math.abs(i - (tick % 8)) === 0 ? "#60a5fa" : Math.abs(i - (tick % 8)) === 1 ? "#3b82f6" : "#3f3f46"}>·</span>)}<span fg="#e4e4e7">  <b>esc</b></span><span fg="#71717a"> interrupt</span></text>
+          <text>{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span key={i} fg={Math.abs(i - (tick % 8)) === 0 ? "#60a5fa" : Math.abs(i - (tick % 8)) === 1 ? "#3b82f6" : "#71717a"}>·</span>)}<span fg="#e4e4e7">  <b>esc</b></span><span fg="#71717a"> interrupt</span></text>
         </box>
       )}
       {filteredSlash.length > 0 && (
@@ -646,7 +648,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
             <text fg="#71717a"> · </text>
             <text fg="#f4f4f5"><b>{cfg.modelDisplayName}</b></text>
             <text fg="#71717a"> {server.engineLabel} · </text>
-            <box onMouseDown={() => setThinking((v) => !v)}><text fg={thinking ? "#f59e0b" : "#52525b"}><b>{thinking ? "thinking" : "fast"}</b></text></box>
+            <box onMouseDown={() => setThinking((v) => !v)}><text fg={thinking ? "#f59e0b" : "#71717a"}><b>{thinking ? "thinking" : "fast"}</b></text></box>
           </box>
         </box>
         <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
