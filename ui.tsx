@@ -219,6 +219,27 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     });
     if (submitRef.current) submitRef.current(text);
   };
+  const showBackgroundTasks = () => {
+    const tasks = Object.values(toolRuntimeRef.current.bgTasks);
+    if (tasks.length === 0) {
+      setFeed((f) => [...f, { id: `${Date.now()}-tk0`, kind: "action_group", expanded: false, items: [{ id: "tk0", category: "other", label: "No background tasks yet.", detail: "", durationSec: 0 }] }]);
+      return;
+    }
+    setFeed((f) => [...f, {
+      id: `${Date.now()}-tk`,
+      kind: "action_group",
+      expanded: true,
+      items: tasks.map((t, i) => ({
+        id: `tk${i}`,
+        category: "other" as const,
+        label: `${t.status === "running" ? "●" : "✓"} ${t.title}`,
+        detail: t.status === "running"
+          ? `running · ${Math.round((Date.now() - t.startMs) / 1000)}s elapsed`
+          : `done · ${t.output.slice(0, 100).replace(/\s+/g, " ")}`,
+        durationSec: t.status === "running" ? Math.round((Date.now() - t.startMs) / 1000) : 0
+      }))
+    }]);
+  };
 
   const applySandbox = (enabled: boolean, dir?: string) => {
     const targetDir = dir ? dir.trim().replace(/^["']|["']$/g, "") : sandboxPath;
@@ -271,6 +292,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     { cmd: "/sandbox", desc: "Set sandbox dir (/sandbox <DIR> or /sandbox off)", run: () => applySandbox(!sandboxOn) },
     { cmd: "/new", desc: "Start new session", run: startNewSession },
     { cmd: "/sessions", desc: "Switch session", run: () => { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); } },
+    { cmd: "/tasks", desc: "List background tasks", run: showBackgroundTasks },
     { cmd: "/setup", desc: "Open settings", run: onOpenSetup },
     { cmd: "/think", desc: "Toggle thinking mode", run: () => setThinking((v) => !v) },
     { cmd: "/undo", desc: "Undo previous message", run: undoLastTurn },
@@ -351,6 +373,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
     if (text === "/undo") { undoLastTurn(); return; }
     if (text === "/retry") { retryLastTurn(); return; }
     if (text === "/sessions") { setSavedSessions(sessionMgrRef.current.listSessions()); setShowSessions(true); return; }
+    if (text === "/tasks") { showBackgroundTasks(); return; }
 
     stopRequestedRef.current = false; isBusyRef.current = true; setBusy(true);
     const cleanSnapshot = [...messagesRef.current];
@@ -528,6 +551,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           { id: "th", section: "Session", label: `Toggle thinking (${thinking ? "on" : "off"})`, shortcut: "ctrl+t", action: () => setThinking((v) => !v) },
           { id: "fk", section: "Session", label: "Fork session", action: forkSession },
           { id: "cp", section: "Session", label: "Compact session", shortcut: "ctrl+k", action: runCompact },
+          { id: "ts", section: "Session", label: "List background tasks", action: showBackgroundTasks },
           { id: "un", section: "Session", label: "Undo previous message", action: undoLastTurn },
           { id: "ry", section: "Session", label: "Retry last prompt", action: retryLastTurn },
           { id: "dl", section: "Session", label: "Delete current session", shortcut: "/delete-session", action: () => deleteSessionById(sessionIdRef.current) },
