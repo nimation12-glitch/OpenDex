@@ -20,7 +20,7 @@ type FeedEntry =
   | { id: string; kind: "thought"; text: string; statusLabel: string; durationSec: number; collapsed: boolean; streaming: boolean }
   | { id: string; kind: "action_group"; items: ToolItem[]; expanded: boolean }
 
-  | { id: string; kind: "patch_card"; filePath: string; lines: { num: string; sign: " " | "-" | "+"; text: string }[]; expanded: boolean }
+  | { id: string; kind: "patch_card"; filePath: string; lines: { num: string; sign: " " | "-" | "+"; text: string }[]; expanded: boolean; status?: string }
   | { id: string; kind: "cmd_card"; command: string; output: string; expanded: boolean }
   | { id: string; kind: "prose"; text: string; tokens: number; promptTokens: number; durationSec: number; tps: number; time: string; streaming: boolean };
 
@@ -564,10 +564,36 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
               };
               let logged = false;
               const tStart = performance.now();
+              // Streaming edit preview: show the intended diff before the tool
+              // runs - and before the permission prompt - for edit/write calls.
+              let previewCardId: string | null = null;
+              if (tc.name === "edit_file" || tc.name === "write_file") {
+                const pvArgs: any = parsed.args || {};
+                const oldStr = tc.name === "edit_file" ? String(pvArgs.old_text ?? "") : "";
+                const newStr = String(tc.name === "edit_file" ? (pvArgs.new_text ?? "") : (pvArgs.content ?? ""));
+                const pvLines = toolRuntimeRef.current.buildNumberedDiff(oldStr, newStr);
+                if (pvLines.length > 0) {
+                  previewCardId = `${Date.now()}-${Math.random()}-pv`;
+                  const pvPath = String(pvArgs.path || "");
+                  const pvId = previewCardId;
+                  setFeed((f) => [...f, { id: pvId, kind: "patch_card", filePath: pvPath, lines: pvLines, expanded: true, status: "✎ applying" }]);
+                }
+              }
               toolOutput = await toolRuntimeRef.current.execute(tc.name, parsed.args, askPermFn, () => {}, (l, d, s) => { logged = true; if (!isCmdTool && !isPatchTool) logActionFn(l, d, s); }, () => {});
               const rich = toolRuntimeRef.current.lastRichEvent;
-              if (rich && rich.kind === "patch" && rich.lines.length > 0) {
-                setFeed((f) => [...f, { id: `${Date.now()}-${Math.random()}-p`, kind: "patch_card", filePath: rich.path, lines: rich.lines, expanded: true }]);
+              const richPatch = rich && rich.kind === "patch" && rich.lines.length > 0 ? rich : null;
+              if (previewCardId) {
+                // Reconcile the preview in place: applied card replaces it, a
+                // denied/failed run keeps it but marks the failure.
+                const pvId = previewCardId;
+                setFeed((f) => f.map((x) => {
+                  if (x.id !== pvId || x.kind !== "patch_card") return x;
+                  return richPatch
+                    ? { ...x, status: "", filePath: richPatch.path, lines: richPatch.lines }
+                    : { ...x, status: "✗ failed" };
+                }));
+              } else if (richPatch) {
+                setFeed((f) => [...f, { id: `${Date.now()}-${Math.random()}-p`, kind: "patch_card", filePath: richPatch.path, lines: richPatch.lines, expanded: true }]);
               } else if (isCmdTool) {
                 const cmdText = String(parsed.args?.command || parsed.args?.script || parsed.args?.code || tc.name).split("\n")[0];
                 setFeed((f) => [...f, { id: `${Date.now()}-${Math.random()}-c`, kind: "cmd_card", command: cmdText, output: String(toolOutput || ""), expanded: false }]);
@@ -709,7 +735,7 @@ export function OpenDexTUI({ cfg, server, onOpenSetup }: Props) {
           if (item.kind === "patch_card") return (
             <box key={item.id} id={item.id} marginBottom={1} backgroundColor="#16161a" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} flexDirection="column">
               <box marginBottom={1} onMouseDown={() => setFeed((f) => f.map((x) => x.id === item.id && x.kind === "patch_card" ? { ...x, expanded: !x.expanded } : x))}>
-                <text fg="#a1a1aa">← Patched <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
+                <text fg="#a1a1aa">{item.status ? <span fg={item.status.startsWith("✗") ? "#f87171" : "#f59e0b"}><b>{item.status}</b></span> : "← Patched"} <span fg="#e4e4e7"><b>{item.filePath}</b></span> <span fg="#71717a">{item.expanded ? "▾" : "▸"}</span></text>
               </box>
               {item.expanded && item.lines.map((ln, idx) => (
                 <box key={idx} height={1} backgroundColor={ln.sign === "-" ? "#2a1618" : ln.sign === "+" ? "#16261c" : "#16161a"} flexDirection="row">

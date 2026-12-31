@@ -72,7 +72,7 @@ export class AgentToolRuntime {
   public onBgComplete: ((task: { id: string; title: string; durationText: string }) => void) | null = null;
   public lastRichEvent: { kind: "patch"; path: string; lines: { num: string; sign: " " | "-" | "+"; text: string }[] } | { kind: "cmd"; command: string; output: string } | null = null;
 
-  private buildNumberedDiff(oldStr: string, newStr: string) {
+  public buildNumberedDiff(oldStr: string, newStr: string) {
     const oldLines = oldStr ? oldStr.split("\n") : [];
     const newLines = newStr ? newStr.split("\n") : [];
     const out: { num: string; sign: " " | "-" | "+"; text: string }[] = [];
